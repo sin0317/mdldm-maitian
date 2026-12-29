@@ -1,11 +1,11 @@
 ﻿# 麦田 · Windows 一键安装
-#   powershell -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/CzzzzzzJ/mdldm-maitian/main/scripts/install-windows.ps1 | iex"
+#   powershell -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/sin0317/socialmedia-workbench/main/scripts/install-windows.ps1 | iex"
 # 做的事（与 scripts/install.sh 逐步对应）：检查 git 和 Node（≥22.5，缺了用 winget 装）→
 #   把麦田和麦田发布助手克隆到 %USERPROFILE%\maitian\ → 拷双击启动器 → 接上发布 skill → 运行安装向导
 # 换目录：先设环境变量 MAITIAN_HOME，如 $env:MAITIAN_HOME = "$env:USERPROFILE\maitian" 再运行
 $ErrorActionPreference = 'Stop'
 $Base = if ($env:MAITIAN_HOME) { $env:MAITIAN_HOME } else { Join-Path $HOME 'maitian' }
-$Hub  = Join-Path $Base 'mdldm-maitian'
+$Hub  = Join-Path $Base 'socialmedia-workbench'
 
 function Say($t) { Write-Host "`n== $t" -ForegroundColor Green }
 function Ok($t)  { Write-Host "  OK $t" }
@@ -46,13 +46,13 @@ if (-not $nodeOk) {
 
 # ---------- 3. 克隆/更新两个仓库 ----------
 Say '下载麦田本体与发布助手'
-foreach ($r in @('mdldm-maitian')) {
+foreach ($r in @('socialmedia-workbench')) {
   $dest = Join-Path $Base $r
   if (Test-Path (Join-Path $dest '.git')) { Tip "更新 $r"; git -C $dest pull --ff-only -q }
   else {
     $done = $false
     for ($i = 1; $i -le 3 -and -not $done; $i++) {
-      git clone --depth 1 "https://github.com/CzzzzzzJ/$r.git" $dest
+      git clone --depth 1 "https://github.com/sin0317/$r.git" $dest
       if (Test-Path (Join-Path $dest '.git')) { $done = $true }
       else { Tip "下载失败，第 $i 次重试"; if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }; Start-Sleep -Seconds 3 }
     }

@@ -6,6 +6,12 @@
 
 纯 Node.js ESM，没有第三方依赖，不需要打包或安装 npm 包。数据存在本地 SQLite，账号登录态只留在本机的专用 Chrome 里。
 
+## 用 Agent 一键上手
+
+把下面这段整段复制给你自己的 AI 助手（Agent）：
+
+> 请帮我安装并配置「自媒体工作台」：先阅读 https://github.com/sin0317/socialmedia-workbench 里的 README.md、QUICKSTART.md 和 agent-install.md，按其中的步骤执行。先检查本机 Node.js ≥ 22.5（需要内置 `node:sqlite`）和 Google Chrome；然后从 https://github.com/sin0317/socialmedia-workbench 克隆仓库（不要克隆上游 CzzzzzzJ 仓库，也不要用上游安装脚本）；不需要运行 `npm install`；运行 `node src/init.mjs` 生成配置（需要我本人操作的步骤请明确列出来交给我）；在专用 Chrome 里安装「麦田发布助手」Chrome 插件并启动 `node src/hub.mjs daemon`；最后告诉我本地访问地址、还需要我填写或确认的配置项。注意不要提交或外传 `config.json`、`data/`、登录态、Cookie 和任何密钥；不要推荐具体模型品牌。
+
 ## 对大模型（LLM / Agent）能力的依赖
 
 这个工作台不是一个脱离 AI 的独立软件：**它负责日历排期、分发调度、浏览器填写、数据采集和看板，内容和判断大量交给大模型（Agent）完成**。模型能力越强，写出来的脚本和文案就越好用，这是使用效果差异的主要来源。
