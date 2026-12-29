@@ -60,7 +60,7 @@ if (fresh) {
     db.prepare('INSERT OR REPLACE INTO site_campaigns (campaign, sources, reg, vip, orders, revenue, updated_at) VALUES (?,?,?,?,?,?,?)').run(camp, 'bilibili,x,youtube', Math.round(total / 900), Math.round(total / 6000), Math.round(total / 6000), Math.round(total / 6000) * 499, new Date().toISOString());
   });
   const base = { bilibili: 15000, douyin: 12000, xhs: 18000, channels: 4300, kuaishou: 9000, zhihu: 4200, youtube: 300, x: 5600, zsz: 3200 };
-  const insF = db.prepare('INSERT OR REPLACE INTO followers (day, platform, total, gain, loss, source, collected_at) VALUES (?,?,?,?,?,?,?)');
+  const insF = db.prepare("INSERT OR REPLACE INTO followers (brand, day, platform, total, gain, loss, source, collected_at) VALUES ('sin',?,?,?,?,?,?,?)");
   for (const p of Object.keys(base)) { let v = base[p]; for (let d = 40; d >= 0; d--) { const g = Math.round(base[p] * 0.0015 * (0.5 + rnd() * 1.5)); v += g; insF.run(day(now - d * DAY), p, v, g, 0, 'demo', new Date().toISOString()); } }
   const insD = db.prepare('INSERT OR REPLACE INTO site_daily (day, reg, vip, orders, revenue) VALUES (?,?,?,?,?)');
   for (let d = 30; d >= 0; d--) { const r = Math.round(20 + rnd() * 60), v = Math.round(r * (0.05 + rnd() * 0.1)); insD.run(day(now - d * DAY), r, v, v, v * 499); }

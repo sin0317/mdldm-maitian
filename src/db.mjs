@@ -10,6 +10,21 @@ fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
 export const db = new DatabaseSync(DB_PATH);
 db.exec('PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;');
 initAccountTraffic(db);
+function ensureFollowerBrand(database) {
+  const create = `CREATE TABLE followers (
+    brand TEXT NOT NULL DEFAULT 'sin', day TEXT, platform TEXT, total INTEGER, gain INTEGER, loss INTEGER, source TEXT, collected_at TEXT,
+    PRIMARY KEY (brand, day, platform))`;
+  const hit = database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='followers'").get();
+  if (!hit) { database.exec(create); return; }
+  const names = database.prepare('PRAGMA table_info(followers)').all().map(c => c.name);
+  if (names.includes('brand')) return;
+  database.exec('ALTER TABLE followers RENAME TO followers__old');
+  database.exec(create);
+  database.exec(`INSERT INTO followers (brand, day, platform, total, gain, loss, source, collected_at)
+    SELECT 'sin', day, platform, total, gain, loss, source, collected_at FROM followers__old`);
+  database.exec('DROP TABLE followers__old');
+}
+ensureFollowerBrand(db);
 db.exec(`
 CREATE TABLE IF NOT EXISTS episodes (id TEXT PRIMARY KEY, episode INTEGER, name TEXT, dir TEXT, schedule TEXT, created_at TEXT);
 CREATE TABLE IF NOT EXISTS tasks (episode_id TEXT, platform TEXT, state TEXT, detail TEXT, url TEXT, tab_id INTEGER, updated_at TEXT, PRIMARY KEY (episode_id, platform));
@@ -35,6 +50,11 @@ const taskColumns = new Set(db.prepare('PRAGMA table_info(tasks)').all().map(c =
 for (const name of ['published_at', 'published_title']) {
   if (!taskColumns.has(name)) db.exec(`ALTER TABLE tasks ADD COLUMN ${name} TEXT`);
 }
+const episodeColumns = new Set(db.prepare('PRAGMA table_info(episodes)').all().map(c => c.name));
+if (!episodeColumns.has('brand')) {
+  db.exec('ALTER TABLE episodes ADD COLUMN brand TEXT');
+  db.exec("UPDATE episodes SET brand='sin' WHERE brand IS NULL");
+}
 const now = () => new Date().toISOString();
 export const NAMES = { bilibili: 'B站', xhs: '小红书', douyin: '抖音', channels: '视频号', kuaishou: '快手', zhihu: '知乎', youtube: 'YouTube', x: 'X', instagram: 'Instagram', threads: 'Threads', wechat: '公众号', zsz: '知识站' };
 // 已经到位、不允许再跑的状态（防重）
@@ -42,8 +62,9 @@ export const LOCKED = ['filled', 'awaiting_user', 'scheduled', 'published'];
 export const STATE_CN = { planned: '计划中', pending: '等待', running: '进行中', filled: '已填好', awaiting_user: '待你点发布', scheduled: '已定时', published: '已发布', failed: '异常', not_logged_in: '未登录', stopped: '已停止', skipped: '跳过' };
 
 export function upsertEpisode(e) {
-  db.prepare(`INSERT INTO episodes (id, episode, name, dir, schedule, created_at) VALUES (?,?,?,?,?,?)
-    ON CONFLICT(id) DO UPDATE SET episode=excluded.episode, name=excluded.name, dir=excluded.dir, schedule=excluded.schedule`).run(e.id, e.episode ?? null, e.name, e.dir, e.schedule ?? null, now());
+  const brand = e.brand === 'sub' ? 'sub' : 'sin';
+  db.prepare(`INSERT INTO episodes (id, episode, name, dir, schedule, created_at, brand) VALUES (?,?,?,?,?,?,?)
+    ON CONFLICT(id) DO UPDATE SET episode=excluded.episode, name=excluded.name, dir=excluded.dir, schedule=excluded.schedule`).run(e.id, e.episode ?? null, e.name, e.dir, e.schedule ?? null, now(), brand);
 }
 export const getTask = (eid, p) => db.prepare('SELECT * FROM tasks WHERE episode_id=? AND platform=?').get(eid, p);
 export const getTasks = (eid) => db.prepare('SELECT * FROM tasks WHERE episode_id=? ORDER BY rowid').all(eid);

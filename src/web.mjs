@@ -1,9 +1,10 @@
 // 麦田：本地网页。播种（发布）、长势（流量）、收成（转化）、粮仓（档案）
 import http from 'node:http'; import crypto from 'node:crypto'; import fs from 'node:fs'; import path from 'node:path'; import { spawn, execFileSync } from 'node:child_process'; import { fileURLToPath } from 'node:url';
-import { db, NAMES, STATE_CN, episodes, getEpisode, getTasks, recentLogs, getSnapshot, getMeta, setMeta } from './db.mjs';
+import { db, NAMES, STATE_CN, episodes, getEpisode, getTask, getTasks, recentLogs, getSnapshot, getMeta, setMeta } from './db.mjs';
+import { manualConfirmState } from './confirm-mark.mjs';
 import { config, testFeishu } from './feishu.mjs';
 import { SITE, siteOn, refreshSite, matchesSiteData } from './site.mjs';
-import { applyFeishuPatch, applySitePatch, saveConfig, saveSchedules, testSite } from './config-admin.mjs';
+import { applyFeishuPatch, applySitePatch, saveConfig, saveSchedules, saveBilibiliAccounts, saveDouyinAccounts, bilibiliAccountView, douyinAccountView, testSite } from './config-admin.mjs';
 import { normalizeSchedules, notifyScheduleChange } from './schedules.mjs';
 import { learnOn, learnUrl } from './learn.mjs';
 import { buildSalesSummary, salesDateRange } from './sales.mjs';
@@ -11,6 +12,11 @@ import { review } from './review.mjs';
 import { accessEmail } from './access.mjs';
 import { readArchiveNotes, saveArchiveNotes } from './archive-notes.mjs';
 import { initLogin, sessionOk, handleLogin } from './login.mjs';
+import { brandBrowser, brandDisabled, brandLabel, brandPlatformIds, loginMeta, setBrandDisabled } from './brand-browser.mjs';
+import { platformAccounts } from './targets.mjs';
+import { topicView, addTopic, scheduleTopic } from './topics.mjs';
+import { grabHotlist, hotRule } from './hotlist.mjs';
+import { readContentSync } from './content-sync.mjs';
 
 const DIR = path.dirname(fileURLToPath(import.meta.url)), ROOT = path.resolve(DIR, '..');
 let W = config.web || { port: 8787, key: '' };
@@ -23,7 +29,25 @@ const actions = [];   // 最近的操作（内存里）
 // 平台管理：登录状态、按平台打开登录页、停用/启用（停用写 config.disabled）
 const PLATFORMS = ['bilibili', 'douyin', 'xhs', 'channels', 'youtube', 'x', 'instagram', 'threads', ...(config.batches?.flat().includes('kuaishou') ? ['kuaishou'] : []), ...(config.batches?.flat().includes('zhihu') ? ['zhihu'] : []), ...(config.batches?.flat().includes('wechat') ? ['wechat'] : [])];   // 知识站不是平台账号，不在这里；快手、知乎、公众号只有 batches 里写了才出现
 const CFG = process.env.MAITIAN_CONFIG || path.join(ROOT, 'config.json');
-const platformList = () => PLATFORMS.filter(id => id !== 'zsz' || !SITE?.salesOnly).map(id => ({ id, name: NAMES[id] || id, state: getMeta(`login:${id}`) || '', reason: getMeta(`loginReason:${id}`) || '', day: getMeta(`loginDay:${id}`) || '', disabled: (config.disabled || []).includes(id) }));
+const platformList = (brand = 'sin') => {
+  const company = brand === 'sub';
+  const ids = company ? brandPlatformIds(config, brand).filter(id => PLATFORMS.includes(id)) : PLATFORMS.filter(id => id !== 'zsz' || !SITE?.salesOnly);
+  const off = new Set(brandDisabled(config, brand));
+  const rowOf = (id, name, disabled) => ({ id, name, state: getMeta(loginMeta(brand, id)) || '', reason: getMeta(loginMeta(brand, id, 'Reason')) || '', day: getMeta(loginMeta(brand, id, 'Day')) || '', disabled });
+  const rows = [];
+  for (const id of ids) {
+    rows.push(rowOf(id, NAMES[id] || id, off.has(id)));
+    if (company || (id !== 'bilibili' && id !== 'douyin')) continue;
+    // 副号紧跟在这个平台后面，登录状态跟主号同一套，不另标成流量账号
+    let accounts = [];
+    try { accounts = platformAccounts(config, id); } catch { accounts = []; }
+    for (const a of accounts) {
+      if (a.id === 'default' || a.removed) continue;
+      rows.push({ ...rowOf(`${id}@${a.id}`, `${NAMES[id]} · ${a.name}`, !a.enabled), account: true, accountId: a.id });
+    }
+  }
+  return rows;
+};
 
 function episodeView(ep, full = false) {
   const snap = getSnapshot(ep.id), pj = (snap && JSON.parse(snap.project)) || readPj(ep.dir) || { platforms: {} };
@@ -88,18 +112,26 @@ function feed(n = 14) {
     return { ts: l.ts, episode: names[l.episode_id] || '', nick: nicks[l.episode_id] || '', platform: NAMES[l.platform] || l.platform || '', action: ACT[l.action] || l.action, result: STATE_CN[r] || String(r).slice(0, 40) };
   });
 }
-async function chromeUp() { try { const r = await fetch(`http://127.0.0.1:${config.chromePort || 9333}/json/version`, { signal: AbortSignal.timeout(800) }); return r.ok; } catch { return false; } }
+async function chromeUp(brand = 'sin') {
+  let port = config.chromePort || 9333;
+  try {
+    const browser = brandBrowser(config, brand);
+    if (brand === 'sub' && !browser) return false;
+    if (browser) port = browser.chromePort;
+  } catch { return false; }
+  try { const r = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(800) }); return r.ok; } catch { return false; }
+}
 
 function widgetScript(req, file) {
   let base = `${req.headers['x-forwarded-proto'] || (req.headers['cf-visitor'] ? 'https' : 'http')}://${req.headers.host}`;
   try { base = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'tunnel.json'), 'utf8')).base || base; } catch {}
   return fs.readFileSync(path.join(ROOT, 'scripts', 'widget', file), 'utf8').replace('__MAITIAN_URL__', base).replace('__WIDGET_TOKEN__', W.widgetToken);
 }
-const latestPublished = () => episodes().filter(e => e.schedule && Date.parse(e.schedule) <= Date.now()).sort((a, b) => Date.parse(b.schedule) - Date.parse(a.schedule))[0];
+const latestPublished = () => episodes().filter(e => (e.brand || 'sin') === 'sin' && e.schedule && Date.parse(e.schedule) <= Date.now()).sort((a, b) => Date.parse(b.schedule) - Date.parse(a.schedule))[0];
 // 手机小组件：只读汇总（粉丝、涨幅、最新一期播放、站点近 7 天），用单独的 config.web.widgetToken，只能读这一个接口
 function widgetData() {
   const ORDER = ['bilibili', 'douyin', 'xhs', 'channels', 'kuaishou', 'zhihu', 'youtube', 'x', 'instagram', 'threads'];
-  const rows = db.prepare("SELECT day, platform, total FROM followers WHERE day >= date('now','localtime','-40 day') AND total IS NOT NULL ORDER BY day").all();
+  const rows = db.prepare("SELECT day, platform, total FROM followers WHERE brand='sin' AND day >= date('now','localtime','-40 day') AND total IS NOT NULL ORDER BY day").all();
   const by = {}; for (const r of rows) (by[r.platform] ||= []).push(r);
   const today = new Date().toLocaleDateString('sv-SE');
   const ago = (d, n) => { const t = new Date(d + 'T12:00:00'); t.setDate(t.getDate() - n); return t.toLocaleDateString('sv-SE'); };
@@ -168,6 +200,11 @@ function integrations() {
   };
 }
 const readJson = (req, limit = 20000) => new Promise((res, rej) => { let b = ''; req.on('data', (d) => { b += d; if (b.length > limit) req.destroy(); }); req.on('end', () => { try { res(JSON.parse(b || '{}')); } catch { res({}); } }); req.on('error', rej); });
+function requestBrand(req, url) {
+  const fromQuery = url.searchParams.get('brand');
+  const fromCookie = ((req.headers.cookie || '').match(/(?:^|;\s*)mt_brand=([^;]+)/) || [])[1];
+  return (fromQuery || fromCookie) === 'sub' ? 'sub' : 'sin';
+}
 const snapConfig = () => JSON.parse(JSON.stringify(config));
 const rollbackConfig = (backup) => { for (const k of Object.keys(config)) delete config[k]; Object.assign(config, backup); };
 
@@ -224,6 +261,17 @@ async function handle(req, res) {
       return e instanceof InvalidBilibiliAccounts ? send(res, 400, { error: e.message }) : send(res, 500, { error: '保存 B 站账号失败' });
     }
   }
+  if (u.pathname === '/api/douyin-accounts') {
+    const { douyinAccountView, saveDouyinAccounts, InvalidDouyinAccounts } = await import('./config-admin.mjs');
+    if (req.method === 'GET') return send(res, 200, { douyinAccounts: douyinAccountView() });
+    if (req.method !== 'POST') return send(res, 405, { error: '请求方法不支持' }, undefined, { allow: 'GET, POST' });
+    if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) return send(res, 415, { error: '请发送 JSON' });
+    const a = await readJson(req);
+    try { return send(res, 200, saveDouyinAccounts(a)); }
+    catch (e) {
+      return e instanceof InvalidDouyinAccounts ? send(res, 400, { error: e.message }) : send(res, 500, { error: '保存抖音账号失败' });
+    }
+  }
   if (u.pathname.startsWith('/static/')) { const f = path.join(DIR, 'web', path.basename(u.pathname)); if (!/\.(css|js|png)$/.test(f) || !fs.existsSync(f)) return send(res, 404, ''); return send(res, 200, fs.readFileSync(f), f.endsWith('.css') ? 'text/css; charset=utf-8' : f.endsWith('.png') ? 'image/png' : 'text/javascript; charset=utf-8'); }
   if (u.pathname === '/p') return send(res, 200, fs.readFileSync(path.join(DIR, 'web', 'pages.html')), 'text/html; charset=utf-8');
   if (u.pathname === '/board') return send(res, 200, fs.readFileSync(path.join(DIR, 'web', 'board.html')), 'text/html; charset=utf-8');
@@ -232,22 +280,32 @@ async function handle(req, res) {
     if (!W.widgetToken) return send(res, 404, '<meta charset="utf-8">没配 config.web.widgetToken', 'text/html; charset=utf-8');
     return send(res, 200, widgetPage(widgetScript(req, 'maitian-loader.js')), 'text/html; charset=utf-8');
   }
+  if (u.pathname === '/api/brand' && req.method === 'POST') {
+    const origin = req.headers.origin;
+    const protocol = req.headers['x-forwarded-proto'] || (req.socket.encrypted || /https/.test(req.headers['cf-visitor'] || '') ? 'https' : 'http');
+    if (req.headers['sec-fetch-site'] === 'cross-site' || (origin && origin !== `${protocol}://${req.headers.host}`)) return send(res, 403, { error: '不接受其他网站发起的操作' });
+    if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) return send(res, 415, { error: '请发送 JSON' });
+    const picked = (await readJson(req)).brand === 'sub' ? 'sub' : 'sin';
+    return send(res, 200, { brand: picked }, undefined, { 'set-cookie': `mt_brand=${picked}; Path=/; Max-Age=31536000; SameSite=Lax` });
+  }
   if (u.pathname === '/api/overview') {
+    const brand = requestBrand(req, u);
     const salesOnly = !!SITE?.salesOnly, salesNow = Date.now(), range = salesOnly && salesDateRange(salesNow);
     const readable = matchesSiteData(getMeta('siteShopName'));
     const siteDays = !readable ? [] : salesOnly ? db.prepare('SELECT * FROM site_daily WHERE day>=? AND day<=? ORDER BY day').all(range.start, range.today) : db.prepare('SELECT * FROM site_daily ORDER BY day').all();
     const sales = salesOnly ? buildSalesSummary({ days: siteDays, now: salesNow,
       orders: readable ? db.prepare('SELECT id,title,amount,status,time,kind FROM site_orders ORDER BY time DESC,id DESC LIMIT 10').all() : [],
       syncedAt: readable && getMeta('siteLiveSyncedAt'), ordersSyncedAt: readable && getMeta('siteOrdersSyncedAt'), error: getMeta('siteError'), ordersError: getMeta('siteOrdersError') }) : null;
-    const episodeRows = episodes().sort((a, b) => (b.episode || 0) - (a.episode || 0)).map(e => episodeView(e));
-    return send(res, 200, { name: config.name || '麦田', siteOn: !!SITE, siteSalesOnly: salesOnly, siteSyncedAt: SITE ? getMeta('siteSyncedAt') : '', siteError: SITE ? getMeta('siteError') : '', learn: learnOn(config) ? learnUrl('maitian-board') : '', siteName: SITE ? SITE.name : '', siteLogo: !!(SITE && config.site.logo), board: config.board && config.board.url, driver: config.driver,
-      episodes: episodes().sort((a, b) => (b.episode || 0) - (a.episode || 0)).map(e => episodeView(e)), actions: actions.slice(-8).reverse(),
+    const episodeRows = episodes().filter(e => (e.brand || 'sin') === brand).sort((a, b) => (b.episode || 0) - (a.episode || 0)).map(e => episodeView(e));
+    const hot = hotRule();
+    return send(res, 200, { name: config.name || '麦田', brand, brandLabel: brandLabel(config, brand), otherBrandLabel: brandLabel(config, brand === 'sub' ? 'sin' : 'sub'), hotNear: hot.nearPattern, hotKeyword: hot.xhsKeyword, siteOn: !!SITE, siteSalesOnly: salesOnly, siteSyncedAt: SITE ? getMeta('siteSyncedAt') : '', siteError: SITE ? getMeta('siteError') : '', learn: learnOn(config) ? learnUrl('maitian-board') : '', siteName: SITE ? SITE.name : '', siteLogo: !!(SITE && config.site.logo), board: config.board && config.board.url, driver: config.driver,
+      episodes: episodeRows, actions: actions.slice(-8).reverse(),
       site: { days: siteDays, channels: readable && !salesOnly ? db.prepare('SELECT * FROM site_channels ORDER BY revenue DESC').all() : [],
         campaigns: readable && !salesOnly ? db.prepare('SELECT * FROM site_campaigns ORDER BY reg DESC').all() : [], campaignsOn: SITE && !salesOnly && getMeta('siteCampaigns') === 'on', ...(sales && { sales }) },
       metrics: db.prepare('SELECT day, episode_id, platform, views, likes, comments, favorites, shares FROM metrics ORDER BY day').all(),
-      followers: db.prepare("SELECT day, platform, total, gain, loss, source FROM followers WHERE day >= date('now','localtime','-40 day') ORDER BY day").all(),
+      followers: db.prepare("SELECT day, platform, total, gain, loss, source FROM followers WHERE brand=? AND day >= date('now','localtime','-40 day') ORDER BY day").all(brand),
       samples: db.prepare('SELECT ts, episode_id, platform, views FROM samples ORDER BY ts').all(),
-      feed: feed(), health: { nas: fs.existsSync(config.rootPath), chrome: await chromeUp(), metricsDay: getMeta('metricsDay') || '', doctorDay: getMeta('doctorDay') || '', platforms: platformList() }, now: new Date().toISOString() });
+      feed: feed(), health: { nas: fs.existsSync(config.rootPath), chrome: await chromeUp(brand), metricsDay: getMeta('metricsDay') || '', doctorDay: getMeta('doctorDay') || '', platforms: platformList(brand), scope: brand === 'sub' ? brandPlatformIds(config, brand) : null }, now: new Date().toISOString() });
   }
   if (u.pathname === '/site-logo') { const f = SITE && config.site.logo && path.resolve(ROOT, config.site.logo); return f && fs.existsSync(f) ? send(res, 200, fs.readFileSync(f), /\.svg$/.test(f) ? 'image/svg+xml' : /\.jpe?g$/.test(f) ? 'image/jpeg' : 'image/png', { 'cache-control': 'max-age=3600' }) : send(res, 404, ''); }
   if (u.pathname === '/api/archive-notes') {
@@ -295,13 +353,18 @@ async function handle(req, res) {
   // Account traffic stays separate from publishing and integration actions.
   if (u.pathname === '/api/account-traffic') {
     const { accountTargets } = await import('./account-targets.mjs');
+    const { applyBrandBrowser } = await import('./brand-browser.mjs');
     let targets;
-    try { targets = accountTargets(JSON.parse(fs.readFileSync(CFG, 'utf8'))); }
+    try {
+      const cfg = JSON.parse(fs.readFileSync(CFG, 'utf8'));
+      targets = applyBrandBrowser(accountTargets(cfg), cfg, requestBrand(req, u));
+    }
     catch { return send(res, 400, { error: '账号配置无效' }); }
     const direct = (process.env.HUB_DRIVER || config.driver || 'direct') === 'direct';
     if (req.method === 'GET') {
       const { accountTrafficView } = await import('./account-traffic.mjs');
-      return send(res, 200, { ...accountTrafficView(db, targets.map(t => t.id)),
+      const brand = requestBrand(req, u);
+      return send(res, 200, { ...accountTrafficView(db, targets.map(t => t.id), brand), brand,
         accounts: targets.map(({ id, platform, name, accountId }) => ({ id, platform, name, accountId })), direct });
     }
     if (req.method !== 'POST') return send(res, 405, { error: '不支持的请求方法' });
@@ -312,14 +375,17 @@ async function handle(req, res) {
     try { a = await readJson(req); } catch { return send(res, 400, { error: '请求格式不对' }); }
     if (!a || (a.type !== 'metricsAccounts' && a.type !== 'metricsLogin')) return send(res, 400, { error: '不支持的操作' });
     const login = a.type === 'metricsLogin';
-    const target = login && targets.find(t => t.platform === 'bilibili' && t.id === a.id);
-    if (login && (!direct || !target)) return send(res, 400, { error: '请在 direct 模式选择已启用的 B站账号' });
+    const target = login && targets.find(t => (t.platform === 'bilibili' || t.platform === 'douyin') && t.id === a.id);
+    const picked = !login && typeof a.id === 'string' && a.id ? targets.find(t => t.id === a.id) : null;
+    if (login && (!direct || !target)) return send(res, 400, { error: '请在 direct 模式选择已启用的 B站或抖音账号' });
+    if (!login && a.id && !picked) return send(res, 400, { error: '没有这个账号' });
     if (!login && actions.some(x => !x.done && x.type !== 'mark')) return send(res, 409, { error: '上一个操作还在跑，等它结束' });
-    const rec = { type: a.type, label: login ? `打开账号登录页 · ${target.name}` : '采集账号作品', startedAt: new Date().toISOString(), done: false, ok: null, tail: '' };
+    const rec = { type: a.type, platform: picked?.platform || '', label: login ? `打开账号登录页 · ${target.name}` : (picked ? `采集账号作品 · ${picked.name}` : '采集账号作品'), startedAt: new Date().toISOString(), done: false, ok: null, tail: '' };
     actions.push(rec);
     while (actions.length > 32 && actions[0].done) actions.shift();
-    const args = login ? ['metrics-login', target.id] : ['metrics-accounts'];
-    const child = spawn(process.execPath, [path.join(DIR, 'hub.mjs'), ...args], { cwd: ROOT, env: { ...process.env, HUB_NO_WEB: '1' } });
+    const brand = requestBrand(req, u);
+    const args = login ? ['metrics-login', target.id] : ['metrics-accounts', ...(picked ? ['--only', picked.id] : [])];
+    const child = spawn(process.execPath, [path.join(DIR, 'hub.mjs'), ...args, '--brand', brand], { cwd: ROOT, env: { ...process.env, HUB_NO_WEB: '1', HUB_BRAND: brand } });
     const output = data => { rec.tail = (rec.tail + data).slice(-600); };
     child.stdout.on('data', output);
     child.stderr.on('data', output);
@@ -366,31 +432,89 @@ async function handle(req, res) {
     let body = ''; req.on('data', d => body += d); req.on('end', () => {
       let a; try { a = JSON.parse(body); } catch { return send(res, 400, { error: '请求格式不对' }); }
       const id = a.platform, on = a.on !== false;
-      if (!PLATFORMS.includes(id)) return send(res, 400, { error: '平台不对' });
-      const cur = new Set(config.disabled || []); on ? cur.delete(id) : cur.add(id);
-      config.disabled = [...cur].sort();
+      const brand = requestBrand(req, u);
+      if (typeof a.accountId === 'string' && a.accountId && a.accountId !== 'default') {
+        if (brand === 'sub' || (id !== 'douyin' && id !== 'bilibili') || !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(a.accountId)) return send(res, 400, { error: '没有这个账号' });
+        const view = id === 'douyin' ? douyinAccountView() : bilibiliAccountView();
+        if (!view.some(row => row.id === a.accountId)) return send(res, 400, { error: '没有这个账号' });
+        const body = { action: 'replace', [id === 'douyin' ? 'douyinAccounts' : 'bilibiliAccounts']: view.map(row => row.id === a.accountId ? { ...row, enabled: on } : row) };
+        try { id === 'douyin' ? saveDouyinAccounts(body) : saveBilibiliAccounts(body); }
+        catch (e) { return send(res, 400, { error: e.message }); }
+        return send(res, 200, { ok: true });
+      }
+      const allowed = brand === 'sub' ? brandPlatformIds(config, brand) : PLATFORMS;
+      if (!allowed.includes(id)) return send(res, 400, { error: brand === 'sub' ? '这个平台不在副账号这一套里' : '平台不对' });
+      try { setBrandDisabled(config, brand, id, on); }
+      catch (e) { return send(res, 400, { error: e.message }); }
       try { if (fs.existsSync(CFG)) fs.copyFileSync(CFG, CFG + '.bak'); fs.writeFileSync(CFG, JSON.stringify(config, null, 2) + '\n'); }
-      catch (e) { config.disabled = [...(new Set(JSON.parse(fs.readFileSync(CFG, 'utf8')).disabled || []))].sort(); return send(res, 500, { error: '写配置失败：' + e.message }); }
-      send(res, 200, { ok: true, disabled: config.disabled });
+      catch (e) {
+        try {
+          const disk = JSON.parse(fs.readFileSync(CFG, 'utf8'));
+          config.disabled = [...(new Set(disk.disabled || []))].sort();
+          if (config.brands?.sub) config.brands.sub.disabled = [...(new Set(disk.brands?.sub?.disabled || []))].sort();
+        } catch {}
+        return send(res, 500, { error: '写配置失败：' + e.message });
+      }
+      send(res, 200, { ok: true, disabled: brandDisabled(config, brand) });
     });
     return;
+  }
+  if (u.pathname === '/api/content-sync') {
+    if (req.method !== 'GET') return send(res, 405, { error: '不支持的请求方法' }, undefined, { allow: 'GET' });
+    return send(res, 200, readContentSync());
+  }
+  if (u.pathname === '/api/topics') {
+    const brand = requestBrand(req, u);
+    if (req.method === 'GET') return send(res, 200, topicView(brand));
+    if (req.method !== 'POST') return send(res, 405, { error: '不支持的请求方法' });
+    const origin = req.headers.origin;
+    const protocol = req.headers['x-forwarded-proto'] || (req.socket.encrypted || /https/.test(req.headers['cf-visitor'] || '') ? 'https' : 'http');
+    if (req.headers['sec-fetch-site'] === 'cross-site' || (origin && origin !== `${protocol}://${req.headers.host}`)) return send(res, 403, { error: '不接受其他网站发起的操作' });
+    let body;
+    try { body = await readJson(req); } catch { return send(res, 400, { error: '请求格式不对' }); }
+    try {
+      if (body.action === 'add') return send(res, 200, addTopic(brand, body));
+      if (body.action === 'schedule') return send(res, 200, scheduleTopic(brand, body));
+      if (body.action === 'refresh') return send(res, 200, await grabHotlist(brand));
+      return send(res, 400, { error: '不支持的操作' });
+    } catch (error) {
+      const status = [400, 404, 409, 502, 503].includes(error.status) ? error.status : 500;
+      return send(res, status, { error: error.status ? error.message : '选题没写上' });
+    }
   }
   if (u.pathname === '/api/action' && req.method === 'POST') {
     let body = ''; req.on('data', d => body += d); req.on('end', () => {
       let a; try { a = JSON.parse(body); } catch { return send(res, 400, { error: '请求格式不对' }); }
+      if (!a || typeof a.type !== 'string') return send(res, 400, { error: '不支持的操作' });
+      const brand = requestBrand(req, u);
+      const platformId = typeof a.platform === 'string' ? a.platform.split('@')[0] : '';
+      if (['login', 'doctor', 'followers', 'account-doctor'].includes(a.type) && platformId && brandDisabled(config, brand).includes(platformId)) return send(res, 400, { error: '这个平台已停用' });
+      if (a.type === 'followers' && a.platform) {
+        const allowed = brand === 'sub' ? brandPlatformIds(config, brand) : PLATFORMS;
+        if (!allowed.includes(a.platform)) return send(res, 400, { error: '这个平台不在当前这一套里' });
+      }
+      const accountDoctor = /^(douyin|bilibili)@[a-z0-9][a-z0-9_-]{0,47}$/.test(a.platform || '');
+      if (a.type === 'mark') {
+        const ep = getEpisode(a.id);
+        const task = ep && getTask(ep.id, a.platform);
+        if (!ep || !NAMES[a.platform] || (a.state !== 'published' && a.state !== 'scheduled')) return send(res, 400, { error: '状态不对' });
+        a.state = manualConfirmState({ schedule: ep.schedule, publishedAt: task && task.published_at });
+        if (a.state === 'scheduled' && !a.note) a.note = '人已点定时发表';
+      }
       const map = { sync: ['sync', a.id], metrics: a.id ? ['metrics', a.id] : ['metrics'],
         doctor: ['doctor', ...(a.platform && PLATFORMS.includes(a.platform) ? ['--only', a.platform, '--quiet'] : ['--notify'])],
-        board: ['board'], followers: ['followers'],
+        'account-doctor': accountDoctor ? ['account-doctor', a.platform] : null,
+        board: ['board'], followers: ['followers', ...(a.platform ? ['--only', a.platform] : [])],
         login: ['login', ...(a.platform && PLATFORMS.includes(a.platform) ? ['--only', a.platform] : [])],
         mark: ['mark', a.id, a.platform, a.state, a.note || '在麦田里标记', ...(a.url ? ['--url', a.url] : [])] };
       const argv = map[a.type];
       if (!argv || argv.some(x => x === undefined || x === null || x === '')) return send(res, 400, { error: '不支持的操作' });
-      if (a.type === 'mark' && (a.state !== 'published' || !getEpisode(a.id) || !NAMES[a.platform])) return send(res, 400, { error: '状态不对' });
       // 登录不受「同一时间只跑一个」限制：掉线时正体检着也要能马上打开登录页
       if (actions.some(x => !x.done && x.type !== 'mark') && !['mark', 'login'].includes(a.type)) return send(res, 409, { error: '上一个操作还在跑，等它结束' });
-      const rec = { type: a.type, platform: a.platform && PLATFORMS.includes(a.platform) ? a.platform : '', label: { sync: '取链接', metrics: '采流量', doctor: '体检', board: `同步${SITE ? SITE.name : '知识站'}数据`, followers: '采粉丝', mark: '标记状态', login: '打开登录页', retry: '重跑平台' }[a.type] + (a.platform ? ` · ${NAMES[a.platform] || a.platform}` : ''), startedAt: new Date().toISOString(), done: false, ok: null, tail: '' };
+      const who = a.type === 'account-doctor' ? (a.name || a.platform) : (a.platform ? (NAMES[a.platform] || a.platform) : '');
+      const rec = { type: a.type, platform: a.platform && PLATFORMS.includes(a.platform) ? a.platform : '', label: { sync: '取链接', metrics: '采流量', doctor: '体检', 'account-doctor': '体检', board: `同步${SITE ? SITE.name : '知识站'}数据`, followers: '采粉丝', mark: '标记状态', login: '打开登录页', retry: '重跑平台' }[a.type] + (who ? ` · ${who}` : ''), startedAt: new Date().toISOString(), done: false, ok: null, tail: '' };
       actions.push(rec);
-      const ch = spawn(process.execPath, [path.join(DIR, 'hub.mjs'), ...argv], { cwd: ROOT, env: { ...process.env, HUB_NO_WEB: '1' } });
+      const ch = spawn(process.execPath, [path.join(DIR, 'hub.mjs'), ...argv, '--brand', brand], { cwd: ROOT, env: { ...process.env, HUB_NO_WEB: '1', HUB_BRAND: brand } });
       const on = (d) => { rec.tail = (rec.tail + d).slice(-600); }; ch.stdout.on('data', on); ch.stderr.on('data', on);
       ch.on('close', (code) => { rec.done = true; rec.ok = code === 0; rec.endedAt = new Date().toISOString(); });
       send(res, 200, { ok: true });

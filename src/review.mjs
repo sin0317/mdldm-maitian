@@ -34,8 +34,8 @@ function snapshot(ep, ageDays) {
 const fansGain = (from, to) => {
   const out = {}; let sum = 0;
   for (const p of PL) {
-    const a = db.prepare('SELECT total FROM followers WHERE platform=? AND day<=? ORDER BY day DESC LIMIT 1').get(p, dayOf(from));
-    const b = db.prepare('SELECT total FROM followers WHERE platform=? AND day<=? ORDER BY day DESC LIMIT 1').get(p, dayOf(to));
+const a = db.prepare("SELECT total FROM followers WHERE brand='sin' AND platform=? AND day<=? ORDER BY day DESC LIMIT 1").get(p, dayOf(from));
+  const b = db.prepare("SELECT total FROM followers WHERE brand='sin' AND platform=? AND day<=? ORDER BY day DESC LIMIT 1").get(p, dayOf(to));
     if (a && b && p !== 'zsz') { out[p] = b.total - a.total; sum += out[p]; }
   }
   return { out, sum };

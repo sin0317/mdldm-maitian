@@ -3,9 +3,10 @@ import { evaluate, withTab, sleep } from './driver.mjs';
 import { num, TH_FOLLOWERS } from './metrics.mjs';
 import { db } from './db.mjs';
 import { config } from './feishu.mjs';
+import { brandDisabled } from './brand-browser.mjs';
 import { SITE } from './site.mjs';
 
-db.exec(`CREATE TABLE IF NOT EXISTS followers (day TEXT, platform TEXT, total INTEGER, gain INTEGER, loss INTEGER, source TEXT, collected_at TEXT, PRIMARY KEY (day, platform));`);
+// followers 表在 db.mjs 里建，带 brand。这里不再建表。
 const dayOf = (d) => { const x = new Date(d); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`; };
 export const today = () => dayOf(Date.now());
 const get = (u) => `fetch(${JSON.stringify(u)},{credentials:'include'}).then(r=>r.json())`;
@@ -172,27 +173,30 @@ export const followerCollectors = {
   },
 };
 
-const up = db.prepare(`INSERT INTO followers (day, platform, total, gain, loss, source, collected_at) VALUES (?,?,?,?,?,?,?)
-  ON CONFLICT(day, platform) DO UPDATE SET total=excluded.total, gain=COALESCE(excluded.gain, gain), loss=COALESCE(excluded.loss, loss), source=excluded.source, collected_at=excluded.collected_at`);
-const has = db.prepare(`SELECT source FROM followers WHERE day=? AND platform=?`);
+const up = db.prepare(`INSERT INTO followers (brand, day, platform, total, gain, loss, source, collected_at) VALUES (?,?,?,?,?,?,?,?)
+  ON CONFLICT(brand, day, platform) DO UPDATE SET total=excluded.total, gain=COALESCE(excluded.gain, gain), loss=COALESCE(excluded.loss, loss), source=excluded.source, collected_at=excluded.collected_at`);
+const has = db.prepare(`SELECT source FROM followers WHERE brand=? AND day=? AND platform=?`);
+const followerBrand = (value) => value === 'sub' ? 'sub' : 'sin';
 
-// 存今天的实测值；历史只补还没有实测值的日子
-export function saveFollowers(platform, r) {
-  const now = new Date().toISOString(), t = today();
-  up.run(t, platform, r.total, null, null, 'live', now);
+// 存今天的实测值；历史只补还没有实测值的日子。不传 brand 就记到主账号。
+export function saveFollowers(platform, r, brand = 'sin') {
+  const b = followerBrand(brand), now = new Date().toISOString(), t = today();
+  up.run(b, t, platform, r.total, null, null, 'live', now);
   let hist = (r.history || []).filter(h => h.day < t).sort((a, b) => a.day < b.day ? 1 : -1), n = 0;
   if (hist.length && hist[0].total == null) {   // 只有每日净增：从今天的总数往回推每天结束时的总数（今天的净增取平台给的当日数，没有就按 0 算）
     let run = r.total - (r.todayNet || 0); for (const h of hist) { h.total = run; run -= h.net || 0; }
   }
-  for (const h of hist) { if (h.total == null || (has.get(h.day, platform) || {}).source === 'live') continue; up.run(h.day, platform, h.total, h.gain ?? (h.net > 0 ? h.net : null), h.loss ?? null, 'backfill', now); n++; }
+  for (const h of hist) { if (h.total == null || (has.get(b, h.day, platform) || {}).source === 'live') continue; up.run(b, h.day, platform, h.total, h.gain ?? (h.net > 0 ? h.net : null), h.loss ?? null, 'backfill', now); n++; }
   return n;
 }
-export async function collectFollowers(only, skip = []) {
-  const out = {}, off = new Set([...(config.disabled || []), ...skip]);
+export async function collectFollowers(only, skip = [], brand = 'sin') {
+  const b = followerBrand(brand);
+  // 停用按品牌算：副账号只留视频号时，不能拿主账号的 disabled 去跑 B站、抖音、小红书
+  const out = {}, off = new Set([...brandDisabled(config, brand), ...skip]);
   const optedIn = new Set((config.batches || []).flat());
   for (const [p, fn] of Object.entries(followerCollectors)) {
     if ((p === 'kuaishou' && !optedIn.has('kuaishou')) || (p === 'zhihu' && !optedIn.has('zhihu')) || (p === 'zsz' && SITE?.salesOnly) || (only && !only.includes(p)) || off.has(p)) continue;
-    try { const r = await fn(); if (!r) { out[p] = '没读到'; continue; } const n = saveFollowers(p, r); out[p] = { total: r.total, backfilled: n }; }
+    try { const r = await fn(); if (!r) { out[p] = '没读到'; continue; } const n = saveFollowers(p, r, b); out[p] = { total: r.total, backfilled: n }; }
     catch (e) { out[p] = '出错：' + e.message.slice(0, 80); }
   }
   return out;

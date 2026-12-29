@@ -2,9 +2,10 @@
 // 另外提供独立的 B 站采集账号配置接口，不改发布设置。
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { normalizeSchedules, notifyScheduleChange } from './schedules.mjs';
-import { accountsOf } from './targets.mjs';
+import { accountsOf, platformAccounts } from './targets.mjs';
 import { config, CFG } from './feishu.mjs';
 import * as drv from './driver.mjs';
 
@@ -50,35 +51,50 @@ export function saveConfig(config) {
   fs.writeFileSync(CFG, JSON.stringify(config, null, 2) + '\n');
 }
 
-// ---------- B 站采集账号 ----------
+// ---------- B 站 / 抖音采集账号 ----------
 export class InvalidBilibiliAccounts extends Error {}
+export class InvalidDouyinAccounts extends Error {}
 const isObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 export function bilibiliAccountView(cfg = config) {
   return accountsOf(cfg).filter(a => !a.removed).map(({ id, name, uid, enabled }) => ({ id, name, uid, enabled }));
 }
 
-export function replaceBilibiliAccounts(cfg, body) {
+function replaceAccounts(cfg, body, label, key, check, Fail) {
   const fields = ['id', 'name', 'uid', 'enabled'];
-  if (!isObject(body) || body.action !== 'replace' || Object.keys(body).some(k => k !== 'action' && k !== 'bilibiliAccounts') || !Array.isArray(body.bilibiliAccounts)) throw new InvalidBilibiliAccounts('账号设置格式无效');
-  const old = cfg.bilibiliAccounts ?? [];
-  if (!Array.isArray(old)) throw new InvalidBilibiliAccounts('现有账号设置无效，请检查 config.json');
+  if (!isObject(body) || body.action !== 'replace' || Object.keys(body).some(k => k !== 'action' && k !== key) || !Array.isArray(body[key])) throw new Fail('账号设置格式无效');
+  const old = cfg[key] ?? [];
+  if (!Array.isArray(old)) throw new Fail('现有账号设置无效，请检查 config.json');
   const previous = new Map(old.map(a => [a?.id, a]));
   const ids = new Set();
-  const next = body.bilibiliAccounts.map(a => {
-    if (!isObject(a) || Object.keys(a).some(k => !fields.includes(k)) || typeof a.id !== 'string' || typeof a.name !== 'string' || typeof a.uid !== 'string' || typeof a.enabled !== 'boolean' || ids.has(a.id)) throw new InvalidBilibiliAccounts('B站账号字段无效或账号重复');
-    ids.add(a.id);
-    const row = { ...previous.get(a.id), id: a.id, name: a.name.trim(), uid: a.uid, enabled: a.enabled };
+  const next = body[key].map(a => {
+    if (!isObject(a) || Object.keys(a).some(k => !fields.includes(k)) || typeof a.id !== 'string' || typeof a.name !== 'string' || typeof a.uid !== 'string' || typeof a.enabled !== 'boolean') throw new Fail(`${label}账号字段无效或账号重复`);
+    const id = a.id.trim() || `a${crypto.randomBytes(3).toString('hex')}`;
+    if (ids.has(id)) throw new Fail(`${label}账号字段无效或账号重复`);
+    ids.add(id);
+    const row = { ...previous.get(id), id, name: a.name.trim(), uid: a.uid, enabled: a.enabled };
     delete row.removed;
     return row;
   });
   for (const a of old) {
-    if (!a || !isObject(a)) throw new InvalidBilibiliAccounts('现有账号设置无效，请检查 config.json');
+    if (!a || !isObject(a)) throw new Fail('现有账号设置无效，请检查 config.json');
     if (!ids.has(a.id)) next.push(a.id === 'default' ? a : { ...a, removed: true });
   }
-  try { accountsOf({ ...cfg, bilibiliAccounts: next }); }
-  catch (e) { throw new InvalidBilibiliAccounts(e.message); }
+  try { check({ ...cfg, [key]: next }); }
+  catch (e) { throw new Fail(e.message); }
   return next;
+}
+
+export function replaceBilibiliAccounts(cfg, body) {
+  return replaceAccounts(cfg, body, 'B站', 'bilibiliAccounts', accountsOf, InvalidBilibiliAccounts);
+}
+
+export function douyinAccountView(cfg = config) {
+  return platformAccounts(cfg, 'douyin').filter(a => !a.removed).map(({ id, name, uid, enabled }) => ({ id, name, uid, enabled }));
+}
+
+export function replaceDouyinAccounts(cfg, body) {
+  return replaceAccounts(cfg, body, '抖音', 'douyinAccounts', c => platformAccounts(c, 'douyin'), InvalidDouyinAccounts);
 }
 
 function updateSettings(change, backup = false) {
@@ -104,6 +120,11 @@ function updateSettings(change, backup = false) {
 export function saveBilibiliAccounts(body) {
   const updated = updateSettings(disk => ({ bilibiliAccounts: replaceBilibiliAccounts(disk, body) }));
   return { bilibiliAccounts: bilibiliAccountView(updated) };
+}
+
+export function saveDouyinAccounts(body) {
+  const updated = updateSettings(disk => ({ douyinAccounts: replaceDouyinAccounts(disk, body) }));
+  return { douyinAccounts: douyinAccountView(updated) };
 }
 
 export function saveSchedules(body) {

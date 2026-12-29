@@ -21,6 +21,9 @@
   "keepAliveMinutes": 60,
   "disabled": [],
   "sampleHours": 6,
+  "validate": {
+    "redWords": ["瑜伽", "功效", "蓝帽子", "中老年", "茶"]
+  },
   "schedules": {
     "sales": { "mode": "interval", "minutes": 60 },
     "daemon": { "mode": "interval", "minutes": 60 }

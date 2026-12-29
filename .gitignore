@@ -12,3 +12,6 @@ demo/
 src/*.local.mjs
 
 .superpowers/
+
+# 登录态：各套 Chrome 配置目录都不入库
+chrome-profile*/

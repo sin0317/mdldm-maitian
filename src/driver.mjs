@@ -3,6 +3,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { config } from './feishu.mjs';
 import * as bridge from './bridge.mjs';
+import { PLATFORM_HOSTS, platformIdFromUrl } from './brand-browser.mjs';
 import { pluginDir, pluginInfo } from './plugin.mjs';
 
 export const mode = (process.env.HUB_DRIVER || config.driver || 'direct');
@@ -27,9 +28,46 @@ export async function click(tabId, expr) {
 }
 // 认领已开着的页面（hub submit 用）；插件方式不支持
 export async function adoptTabs(re) { if (mode === 'plugin') throw new Error('插件方式不支持认领页面，请用专用 Chrome（driver: direct）'); return (await load()).shim.adoptTargets(re); }
-export async function withTab(url, fn, { wait = 8000 } = {}) {
+const FORM_PATH = /\/(?:create|upload|publish|edit)(?:\/|$)/i;
+const pathOf = (u) => u.pathname.replace(/\/+$/, '') || '/';
+
+// 已经开着的同站页面直接用，不再另开一个标签。发表页、上传页不动，避免把没发出去的稿子冲掉。
+export function pickOpenTab(pages, targetUrl) {
+  let target;
+  try { target = new URL(targetUrl); } catch { return null; }
+  const rows = [];
+  for (const page of pages || []) {
+    if (!page || page.id == null || typeof page.url !== 'string') continue;
+    let open;
+    try { open = new URL(page.url); } catch { continue; }
+    if (open.host !== target.host) continue;
+    rows.push({ id: page.id, path: pathOf(open), form: FORM_PATH.test(open.pathname) });
+  }
+  const exact = rows.find((r) => r.path === pathOf(target));
+  if (exact) return { id: exact.id, navigate: false };
+  const safe = rows.find((r) => !r.form);
+  if (safe) return { id: safe.id, navigate: true };
+  return null;
+}
+
+export async function withTab(url, fn, { wait = 8000, active = false } = {}) {
   if (mode === 'plugin') return bridge.withTab(url, fn, { wait });
-  await load(); const t = await chrome.tabs.create({ url, active: false });
+  const loaded = await load();
+  let host = '';
+  try { host = new URL(url).host; } catch { host = ''; }
+  const ids = host ? await loaded.shim.adoptTargets(new RegExp('^https?://' + host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?:[:/]|$)')) : [];
+  const pages = [];
+  for (const id of ids) {
+    try { pages.push({ id, url: (await chrome.tabs.get(id)).url }); } catch { /* 标签刚关了就跳过 */ }
+  }
+  const picked = pickOpenTab(pages, url);
+  if (picked) {
+    if (picked.navigate) await chrome.debugger.sendCommand({ tabId: picked.id }, 'Page.navigate', { url });
+    if (active) await chrome.tabs.update(picked.id, { active: true });
+    await sleep(picked.navigate ? wait : Math.min(wait, 1000));
+    return await fn(picked.id);
+  }
+  const t = await chrome.tabs.create({ url, active });
   try { await sleep(wait); return await fn(t.id); } finally { await chrome.tabs.remove(t.id).catch(() => {}); }
 }
 export async function busy() { if (mode !== 'plugin') return false; const j = await bridge.panel('job', [], 30000); return !!(j && j.running); }
@@ -61,10 +99,36 @@ export async function runBatch(project, batch, onState, onStall) {
     if (!j.running) return st;
   }
 }
+// X 和 Instagram 改版后，发布助手 0.7.1 里写死的就绪选择器（tweetTextarea_0、新帖子）认不出页面，
+// 体检会一直等到 60 秒超时，显示成「未登录」。这里用各自主页上「已登录才有的东西」单独认一次。
+const OWN_LOGIN = {
+  x: { url: 'https://x.com/home', ready: `(() => { const box = document.querySelector('textarea[placeholder="What\\'s happening?"], textarea[aria-label="What\\'s happening?"], [data-testid=tweetTextarea_0]'); return !!box && !/Sign in to X|登录到 X/.test(document.body.innerText.slice(0, 300)); })()` },
+  instagram: { url: 'https://www.instagram.com/', ready: `(() => { const labels = [...document.querySelectorAll('svg[aria-label]')].map(s => s.getAttribute('aria-label')); return ['首页', 'Home', 'Reels'].some(l => labels.includes(l)) && !document.querySelector('input[name=username]'); })()` },
+};
+async function ownLoginCheck(id) {
+  const spec = OWN_LOGIN[id];
+  const label = id === 'x' ? 'X' : 'Instagram';
+  let tab;
+  try {
+    tab = await chrome.tabs.create({ url: spec.url, active: false });
+    const end = Date.now() + 30000;
+    while (Date.now() < end) {
+      await sleep(1000);
+      const t = await chrome.tabs.get(tab.id).catch(() => null);
+      if (!t) return { ok: false, reason: '页面被关掉了' };
+      if (/login|signin|passport|\/i\/flow\//i.test(t.url || '')) return { ok: false, reason: `${label} 没有登录（跳到了登录页）` };
+      if (await evaluate(tab.id, spec.ready).catch(() => false)) return { ok: true };
+    }
+    return { ok: false, reason: `${label} 主页 30 秒没认出已登录状态` };
+  } catch (e) { return { ok: false, reason: e.message }; }
+  finally { if (tab) chrome.tabs.remove(tab.id).catch(() => {}); }
+}
 export async function checkLogin(ids) {
   if (mode === 'plugin') { const r = await bridge.panel('checkLogin', [ids], 120000); return r && r.ok ? r.result : {}; }
   const { pub } = await load(); const [ok, missing] = split(pub, ids);
-  const r = ok.length ? await pub.preflight(ok, { keepTabs: false }) : {};
+  const own = ok.filter(id => OWN_LOGIN[id]), rest = ok.filter(id => !OWN_LOGIN[id]);
+  const r = rest.length ? await pub.preflight(rest, { keepTabs: false }) : {};
+  for (const id of own) r[id] = await ownLoginCheck(id);
   for (const id of missing) r[id] = { ok: false, reason: tooOld(id) };
   return r;
 }
@@ -94,8 +158,62 @@ export async function withTrafficBrowser(target, fn) {
   return shim.withBrowser(target, async () => { await ensure(); return fn(); });
 }
 
+export function pageHitsPlatform(url, ids) {
+  const id = platformIdFromUrl(url);
+  return !!id && (ids || []).includes(id);
+}
+// 停用的平台如果还开在这个 Chrome 里，先关掉。否则一点登录或采集，旧标签会跟着窗口一起冒出来。
+export async function closePlatformTabs(ids, { onlyIfOpen = false } = {}) {
+  const wanted = (ids || []).filter((id) => PLATFORM_HOSTS[id]);
+  if (!wanted.length) return 0;
+  const shim = await import('./chrome-shim.mjs');
+  const pages = await shim.listPages({ launch: !onlyIfOpen });
+  let closed = 0;
+  for (const page of pages) {
+    if (!pageHitsPlatform(page.url, wanted)) continue;
+    await shim.closePage(page.targetId);
+    closed += 1;
+  }
+  return closed;
+}
+
 export async function openTrafficLogin(target) {
   if (mode === 'plugin') throw new Error('账号流量登录请使用 direct 模式，或在现有发布助手浏览器中登录');
   const shim = await import('./chrome-shim.mjs');
-  return shim.withBrowser(target, () => openForLogin(['https://member.bilibili.com/']));
+  const page = target.platform === 'douyin' ? 'https://creator.douyin.com/' : 'https://member.bilibili.com/';
+  return shim.withBrowser(target, () => openForLogin([page]));
+}
+
+// 副号在自己的 Chrome 里。打开后台首页看是不是登录页，不走发布助手那套上传页选择器。
+const ACCOUNT_HOME = { douyin: 'https://creator.douyin.com/creator-micro/home', bilibili: 'https://member.bilibili.com/platform/home' };
+const ACCOUNT_MARK = `(() => {
+  const text = (document.body && document.body.innerText || '').slice(0, 1500);
+  if (/扫码登录/.test(text) && /验证码登录|密码登录/.test(text)) return 'out';
+  if (/作品管理|内容管理|数据中心|创作中心|投稿管理|首页/.test(text)) return 'ok';
+  return '';
+})()`;
+export async function probeAccountLogin(target) {
+  const url = ACCOUNT_HOME[target.platform];
+  const label = target.name || target.platform;
+  if (!url) return { ok: false, reason: `${label} 不能在这里检查` };
+  if (mode === 'plugin') return { ok: false, reason: '副号检查需要 direct 模式' };
+  const shim = await import('./chrome-shim.mjs');
+  return shim.withBrowser(target, async () => {
+    await shim.launchChrome();
+    const tab = await shim.chrome.tabs.create({ url, active: false });
+    try {
+      const end = Date.now() + 20000;
+      while (Date.now() < end) {
+        await sleep(1000);
+        const t = await shim.chrome.tabs.get(tab.id).catch(() => null);
+        if (!t) return { ok: false, reason: `${label} 的页面被关掉了` };
+        if (/login|passport|signin/i.test(t.url || '')) return { ok: false, reason: `${label} 没有登录（跳到了登录页）` };
+        const mark = await evaluate(tab.id, ACCOUNT_MARK).catch(() => '');
+        if (mark === 'out') return { ok: false, reason: `${label} 没有登录` };
+        if (mark === 'ok') return { ok: true };
+      }
+      return { ok: false, reason: `${label} 20 秒没认出登录状态` };
+    } catch (e) { return { ok: false, reason: e.message }; }
+    finally { await shim.chrome.tabs.remove(tab.id).catch(() => {}); }
+  });
 }

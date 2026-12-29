@@ -107,3 +107,29 @@ test('state and snapshots are not overwritten when a configured account changes 
     assert.match(v.statuses[0].error,/历史数据不一致/);
   } finally { db.close(); }
 });
+
+test('two brands keep the same platform without overwriting, and old tables migrate to sin', () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec(`CREATE TABLE account_videos (
+    platform TEXT, id TEXT, title TEXT, url TEXT, published_at TEXT,
+    views INTEGER, likes INTEGER, comments INTEGER, favorites INTEGER, shares INTEGER, extra TEXT, collected_at TEXT, active INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY(platform,id));
+    CREATE TABLE account_traffic_daily (day TEXT, platform TEXT, views INTEGER, videos INTEGER, collected_at TEXT, PRIMARY KEY(day,platform));
+    CREATE TABLE account_traffic_state (platform TEXT PRIMARY KEY, synced_at TEXT, count INTEGER, error TEXT);
+    CREATE TABLE account_traffic_identity (platform TEXT PRIMARY KEY, uid TEXT NOT NULL);
+    CREATE TABLE account_traffic_lock (id INTEGER PRIMARY KEY CHECK(id=1),owner TEXT,until INTEGER);`);
+  db.prepare('INSERT INTO account_videos VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1)').run('bilibili', 'BV1', '旧作品', 'https://www.bilibili.com/video/BV1', '2026-10-01T00:00:00.000Z', 3, 0, 0, 0, 0, '{}', at(day));
+  db.prepare('INSERT INTO account_traffic_daily VALUES (?,?,?,?,?)').run(day, 'bilibili', 3, 1, at(day));
+  db.prepare('INSERT INTO account_traffic_state VALUES (?,?,?,?)').run('bilibili', at(day), 1, '');
+  db.prepare('INSERT INTO account_traffic_identity VALUES (?,?)').run('bilibili', '42');
+  initAccountTraffic(db);
+  try {
+    assert.equal(accountTrafficView(db, ['bilibili']).videos[0].views, 3);
+    assert.equal(db.prepare("SELECT uid FROM account_traffic_identity WHERE brand='sin' AND platform='bilibili'").get().uid, '42');
+    saveAccountVideos(db, 'bilibili', [video('BV9', 7)], at(day), null, 'sub');
+    assert.equal(accountTrafficView(db, ['bilibili']).videos[0].id, 'BV1');
+    assert.equal(accountTrafficView(db, ['bilibili'], 'sub').videos[0].id, 'BV9');
+    assert.equal(accountTrafficView(db, ['bilibili'], 'sub').videos[0].views, 7);
+    assert.equal(db.prepare('SELECT count(*) n FROM account_videos').get().n, 2);
+  } finally { db.close(); }
+});

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 发布中控：分批发布、状态落盘、防重、飞书通知、自动取链接
-//   hub login [--only a,b]                      打开专用 Chrome 的平台登录页，供你登录（网页「系统 → 平台」按平台打开）
+//   hub login [--only a,b] [--brand sub]    打开专用 Chrome 的平台登录页。--brand sub 打开副账号那一套
 //   hub doctor [--only a,b] [--quiet]           检查平台登录态和上传页结构（不上传、不填写），结果给网页用
 //   hub run <工程目录> [--only a,b] [--force]   发起（或续跑）一期
 //   hub status [id] [--logs]                    看状态
@@ -8,12 +8,13 @@
 //   hub mark <id> <平台> <状态> [备注] [--url 链接]   人工改状态
 //   hub submit <id> <instagram|threads|youtube|x>      中控卡住时，把已填好的发帖页单独提交一次（先查重）
 //   hub adopt <工程目录>                         登记一期已发过的（不上传）
+//   hub slot <日期[@时间]> [更多日期] [一句话] [--brand sin|sub]    只占日历，不需要选题和成片。不写 --brand 进主账号
 //   hub metrics [id]                            采集流量并发日报
 //   hub metrics-login <bilibili[@账号]>         打开指定 B站账号的流量浏览器
 //   hub daemon                                  常驻：到点自动取链接、提醒还没点发布的平台
 import fs from 'node:fs'; import path from 'node:path'; import os from 'node:os'; import crypto from 'node:crypto'; import { execFileSync, spawn } from 'node:child_process';
 import { db, NAMES, LOCKED, STATE_CN, upsertEpisode, getTask, getTasks, setTask, log, episodes, getEpisode, recentLogs, getMeta, setMeta, saveMetric, prevMetric, saveSnapshot } from './db.mjs';
-import { collectors } from './metrics.mjs';
+import { collectors, douyinMetricTarget } from './metrics.mjs';
 import { boardSync, syncScheduledSales } from './board.mjs';
 import { latestDailyDay, eveningCheckDue, linkCheckDue } from './schedules.mjs';
 import { watchSchedule, watchScheduleFile } from './schedule-runtime.mjs';
@@ -27,6 +28,9 @@ import { validateProject } from './validate.mjs';
 import { STORE_URL, pluginInfo } from './plugin.mjs';
 import { xExisting, xSubmit, ytRows, ytSubmit, zszCourses, douyinTopics, igExisting, igSubmit, threadsExisting, threadsSubmit } from './checks.mjs';
 import { holdPublishLock } from './publish-lock.mjs';
+import { PLATFORM_HOSTS, brandBrowser, brandDisabled, brandLabel, brandPlatformIds, loginMeta, scheduledBrands, selectablePlatforms } from './brand-browser.mjs';
+import { channelsScheduleButtonExpr, channelsScheduleDecision, channelsScheduleExpected, channelsScheduleReadExpr, parseChannelsTime, taskDueForMetrics } from './account-channels.mjs';
+import { resolveManualMark } from './confirm-mark.mjs';
 // 出错时附一次交流群和教程入口；每天最多一次，不刷屏（config.learnLinks = false 关掉）
 function helpTip() {
   if (!learnOn(config)) return '';
@@ -93,6 +97,26 @@ async function runBatch(ep, pj, batch) {
   return last;
 }
 
+// 视频号：表单和定时已经由发布助手填好。这里只点「定时发表」，不点立刻发表。
+async function submitChannelsSchedule(ep, tabId, schedule) {
+  const expected = channelsScheduleExpected(schedule);
+  let read;
+  try { read = await drv.evaluate(tabId, channelsScheduleReadExpr()); }
+  catch (e) { setTask(ep.id, 'channels', 'awaiting_user', `发表页读不到，没有代点：${e.message}`); return; }
+  const decision = channelsScheduleDecision(read, expected);
+  if (!decision.click) { setTask(ep.id, 'channels', 'awaiting_user', decision.reason); return; }
+  let clicked = false;
+  try { clicked = await drv.click(tabId, channelsScheduleButtonExpr()); }
+  catch (e) { setTask(ep.id, 'channels', 'awaiting_user', `「定时发表」没点到：${e.message}`); return; }
+  if (!clicked) { setTask(ep.id, 'channels', 'awaiting_user', '「定时发表」没点到，没有代点'); return; }
+  await drv.sleep(1500);
+  let still;
+  try { still = await drv.evaluate(tabId, channelsScheduleReadExpr()); } catch { still = null; }
+  if (still && still.hasSchedule) { setTask(ep.id, 'channels', 'awaiting_user', '点了「定时发表」，页面还停在发表页，没有当成已定时'); return; }
+  log(ep.id, 'channels', 'submit', `定时发表 ${expected}`);
+  setTask(ep.id, 'channels', 'scheduled', `已点定时发表，页面时间 ${expected}`);
+}
+
 // 批次跑完后：自动平台回读核对并提交，手动平台交给你自己点
 async function after(ep, pj, id, res) {
   if (!canPublish(id)) return;
@@ -105,6 +129,8 @@ async function after(ep, pj, id, res) {
       const got = await douyinTopics(res.tabId).catch(() => []);
       if (got.length !== (p.topics || []).length) { setTask(ep.id, id, 'awaiting_user', `话题只识别了 ${got.length}/${p.topics.length} 个，发之前请补`); return; }
     }
+    // 视频号有定时：时间已经对上才点「定时发表」。点不到、时间不对，就停在待你点发布，绝不点「发表」。
+    if (id === 'channels' && pj.schedule) { await submitChannelsSchedule(ep, res.tabId, pj.schedule); return; }
     // 知乎和国内平台一样只填写。没写进 config.manual 也不走自动提交，避免误点发布。
     if (id === 'zhihu' || config.manual.includes(id)) { setTask(ep.id, id, 'awaiting_user', pj.schedule ? '已设定时，核对后点「定时发布」' : '核对后点发布'); return; }
     if (id === 'zsz') {
@@ -188,14 +214,16 @@ async function run() {
   if (only?.every(id => !canPublish(id))) { console.log('没有要跑的平台。'); return; }
   const v = await validateProject(dir);
   if (!v.ok) throw new Error(`校验没通过：\n${v.text.slice(-800)}`);
-  const pj = loadProject(dir), ep = { id: pj.id, episode: pj.episode, name: pj.name, dir, schedule: pj.schedule || null };
+  const pj = loadProject(dir);
+  const brand = episodeBrand(getEpisode(pj.id), pj);
+  const ep = { id: pj.id, episode: pj.episode, name: pj.name, dir, schedule: pj.schedule || null, brand };
   upsertEpisode(ep); saveSnapshot(ep.id, pj, true);
   const force = args.includes('--force');
   let todo = Object.keys(pj.platforms).filter(id => canPublish(id) && !pj.platforms[id].skip && (!only || only.includes(id)));
-  // 停用的平台：直接标跳过，不参与这一轮
-  const off = todo.filter(id => DISABLED.has(id));
+  // 停用按这一期的品牌算。副账号停了小红书，不能拿主账号的 disabled（往往是空的）把小红书再打开。
+  const off = todo.filter(id => !selectablePlatforms([id], config, brand).length);
   for (const id of off) setTask(ep.id, id, 'skipped', '已在系统里停用');
-  if (off.length) { todo = todo.filter(id => !DISABLED.has(id)); console.log(`已停用、跳过：${off.map(i => NAMES[i]).join('、')}`); }
+  if (off.length) { todo = todo.filter(id => !off.includes(id)); console.log(`已停用、跳过：${off.map(i => NAMES[i]).join('、')}`); }
   // 知识站已停用（系统页开关）：不进这一轮
   if (!SITE && todo.includes('zsz')) { setTask(ep.id, 'zsz', 'skipped', '已在系统里停用'); todo = todo.filter(i => i !== 'zsz'); console.log('知识站已停用，跳过'); }
   // X 长文模式（长文 + 视频帖引用长文）：不走插件填写，定时前 25 分钟由守护进程调长文脚本
@@ -210,6 +238,9 @@ async function run() {
   if (locked.length && !force) { console.log(`已到位、跳过：${locked.map(i => NAMES[i]).join('、')}（确实要重跑加 --force）`); todo = todo.filter(i => !locked.includes(i)); }
   if (!todo.length) { console.log('没有要跑的平台。\n' + table(ep.id)); return; }
 
+  return inBrand(brand, () => runReady(ep, pj, todo));
+}
+async function runReady(ep, pj, todo) {
   await drv.ensure();
   if (await drv.busy()) throw new Error('插件里还有一轮在跑，等它结束或先停掉');
 
@@ -289,7 +320,8 @@ async function run() {
 // 取链接、更新状态；写 NAS 的 发布记录.json，回填发布素材 md 头部的「已发布」行
 async function sync(ep, ids, quiet = false) {
   const pj = loadProject(ep.dir);
-  ids = (ids || Object.keys(pj.platforms)).filter(i => canPublish(i) && pj.platforms[i] && !pj.platforms[i].skip);
+  const brand = episodeBrand(ep, pj);
+  ids = (ids || Object.keys(pj.platforms)).filter(i => canPublish(i) && pj.platforms[i] && !pj.platforms[i].skip && selectablePlatforms([i], config, brand).length);
   if (!ids.length) return false;
   await drv.ensure();
   const before = table(ep.id);
@@ -340,13 +372,22 @@ const today = () => new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10)
 let SKIP_METRICS = [];   // hub metrics --skip xhs：这次不采的平台
 async function collectMetrics(ep) {
   const pj = loadProject(ep.dir), day = today(), lines = []; let total = 0, totalDelta = 0, any = false;
-  const tasks = getTasks(ep.id).filter(t => canPublish(t.platform) && collectors[t.platform] && pj.platforms[t.platform] && t.state === 'published' && !SKIP_METRICS.includes(t.platform));
+  const brand = ep.brand === 'sub' ? 'sub' : 'sin';
+  const allowed = brandPlatformIds(config, brand);
+  const off = new Set(brandDisabled(config, brand));
+  const tasks = getTasks(ep.id).filter(t => canPublish(t.platform) && collectors[t.platform] && pj.platforms[t.platform] && taskDueForMetrics(t, ep) && !SKIP_METRICS.includes(t.platform) && !off.has(t.platform) && (!allowed || allowed.includes(t.platform)));
   if (!tasks.length) return null;
   await drv.ensure();
   for (const t of tasks) {
     const fn = collectors[t.platform], p = pj.platforms[t.platform];
-    let m = null; try { m = await fn({ url: t.url, p, detail: t.detail }); } catch (e) { log(ep.id, t.platform, 'metrics-error', e.message); }
+    const target = brand === 'sin' ? douyinMetricTarget(t, config) : null;
+    let m = null; try { m = await fn({ url: t.url, p, detail: t.detail, target }); } catch (e) { log(ep.id, t.platform, 'metrics-error', e.message); }
     if (!m) { lines.push(`${NAMES[t.platform]}：没读到`); continue; }
+    if (t.state === 'scheduled' && m.views != null) {
+      const at = t.published_at || parseChannelsTime(t.detail) || ep.schedule || undefined;
+      const plat = pj.platforms[t.platform] || {};
+      setTask(ep.id, t.platform, 'published', '定时已到，采集时读到播放', { publishedAt: at, publishedTitle: plat.shortTitle || plat.title || undefined });
+    }
     saveMetric(day, ep.id, t.platform, m); any = true;
     const prev = prevMetric(ep.id, t.platform, day), d = prev && m.views != null && prev.views != null ? m.views - prev.views : null;
     total += m.views || 0; totalDelta += d || 0;
@@ -357,52 +398,135 @@ async function collectMetrics(ep) {
   if (!lines.length) return null;
   return `【${ep.episode ? ep.episode + ' 期 ' : ''}${ep.name.split(/[｜|]/)[0]}】${any ? `全平台播放 ${total}${totalDelta ? `（较上次 +${totalDelta}）` : ''}` : ''}\n${lines.join('\n')}`;
 }
-async function accountMetricsReport() {
+// 页面手动采集会带 HUB_BRAND 或 --brand，只动那一套。定时任务两个都不带，主账号采完再采副账号。
+function explicitBrand() {
+  const picked = opt('--brand') || process.env.HUB_BRAND || '';
+  if (picked === 'sin' || picked === 'sub') return picked;
+  if (picked) throw new Error('brand 只能是 sin 或 sub');
+  return '';
+}
+function oneBrand() {
+  return explicitBrand() || 'sin';
+}
+function runBrands() {
+  const picked = explicitBrand();
+  if (picked) return [picked];
+  return scheduledBrands(config);
+}
+// 一期属于哪一套：工程或库里写了副账号就用副账号；页面按钮会带 --brand / HUB_BRAND。
+function episodeBrand(ep, pj) {
+  if (ep?.brand === 'sub' || pj?.brand === 'sub') return 'sub';
+  return explicitBrand() || 'sin';
+}
+async function inBrand(brand, fn) {
+  if (brand !== 'sub') return fn();
+  const browser = brandBrowser(config, 'sub');
+  if (!browser) throw new Error('副账号还没配置专用 Chrome');
+  const shim = await import('./chrome-shim.mjs');
+  return shim.withBrowser(browser, async () => {
+    await drv.closePlatformTabs(brandDisabled(config, 'sub'), { onlyIfOpen: true });
+    return fn();
+  });
+}
+async function accountMetricsReport(brand, only = null) {
   try {
     const { collectTraffic } = await import('./account-collect.mjs');
-    const results = await collectTraffic(SKIP_METRICS);
-    for (const r of results) console.log(`${r.name}：${r.error ? '采集失败：' + r.error : '已采集 ' + r.count + ' 个作品'}`);
-    if (!results.length) console.log('没有启用的可采集账号');
-    if (results.some(r => r.error)) throw new Error('部分账号采集失败，请查看流量页');
+    const results = await collectTraffic(SKIP_METRICS, brand, only);
+    const label = brandLabel(config, brand);
+    for (const r of results) console.log(`${label}·${r.name}：${r.error ? '采集失败：' + r.error : '已采集 ' + r.count + ' 个作品'}`);
+    if (!results.length) console.log(`${label}：没有启用的可采集账号`);
+    if (results.some(r => r.error)) throw new Error(`${label}部分账号采集失败，请查看流量页`);
   } catch (e) { throw Object.assign(e, { quiet: true }); }
 }
-async function metricsReport(list, { accounts = true } = {}) {
-  // 账号作品的每日采集需单独启用；失败不能阻断旧工程日报。
+async function followersFor(brand) {
+  // 副账号只把没停用的平台交给采集。brandPlatformIds 含已停用的小红书，不能直接当名单。
+  const only = brand === 'sub' ? selectablePlatforms(brandPlatformIds(config, brand), config, brand) : null;
+  return inBrand(brand, () => collectFollowers(only, SKIP_METRICS, brand));
+}
+async function metricsReport(list, { accounts = true, followers = true } = {}) {
+  const brands = runBrands();
+  // 账号作品的每日采集需单独启用；失败不能阻断旧工程日报。两套排队，不并行。
   if (accounts && config.accountTrafficAuto === true) {
-    try { await accountMetricsReport(); }
-    catch (e) { console.error('账号作品采集失败：' + e.message); }
+    for (const brand of brands) {
+      try { await accountMetricsReport(brand); }
+      catch (e) { console.error(brandLabel(config, brand) + '账号作品采集失败：' + e.message); }
+    }
   }
   const parts = [];
-  for (const ep of list) { const r = await collectMetrics(ep).catch((e) => `【${ep.name}】采集出错：${e.message}`); if (r) parts.push(r); }
-  // 粉丝：每天一次，和流量一起采
-  const fl = await collectFollowers(null, SKIP_METRICS).catch((e) => ({ 出错: e.message }));   // --skip 的平台粉丝也不采
-  const flLine = Object.entries(fl).map(([p, r]) => `${NAMES[p] || p} ${r && r.total != null ? r.total.toLocaleString('en-US') : r}`).join('｜');
+  for (const brand of brands) {
+    const eps = list.filter(e => (e.brand || 'sin') === brand);
+    if (!eps.length) continue;
+    const chunk = await inBrand(brand, async () => {
+      const out = [];
+      for (const ep of eps) { const r = await collectMetrics(ep).catch((e) => `【${ep.name}】采集出错：${e.message}`); if (r) out.push(r); }
+      return out;
+    }).catch((e) => [`【${brandLabel(config, brand)}】采集出错：${e.message}`]);
+    parts.push(...chunk);
+  }
+  // 粉丝每天一次。副账号那套走另一个 Chrome，避免把主账号写进副账号。单期采数据时不顺带采全平台粉丝。
+  const flBlocks = [];
+  if (followers) for (const brand of brands) {
+    const fl = await followersFor(brand).catch((e) => ({ 出错: e.message }));
+    const flLine = Object.entries(fl).map(([p, r]) => `${NAMES[p] || p} ${r && r.total != null ? r.total.toLocaleString('en-US') : r}`).join('｜');
+    flBlocks.push(`${brands.length > 1 ? brandLabel(config, brand) + '：' : ''}${flLine}`);
+  }
   await board({ cachedSales: true });
-  if (parts.length) await notify(`📊 流量日报 ${today()}\n\n粉丝：${flLine}\n\n${parts.join('\n\n')}${config.board ? `\n\n看板：${config.board.url}` : ''}`);
+  if (parts.length) await notify(`📊 流量日报 ${today()}\n\n${flBlocks.length ? `粉丝：${flBlocks.join('\n')}\n\n` : ''}${parts.join('\n\n')}${config.board ? `\n\n看板：${config.board.url}` : ''}`);
   else console.log('没有已发布的平台可采集');
 }
 
-async function doctor(publishPlatforms) {
+async function checkExtraAccounts(brand, onlyId = '') {
+  if (brand === 'sub') return [];
+  const { targetsForBrand } = await import('./account-collect.mjs');
+  const targets = targetsForBrand(brand).filter(t => t.accountId && t.accountId !== 'default' && (t.platform === 'douyin' || t.platform === 'bilibili') && (!onlyId || t.id === onlyId));
+  if (onlyId && !targets.length) throw Object.assign(new Error('请选择已启用的 B站或抖音账号'), { quiet: true });
+  const day = new Date().toLocaleDateString('zh-CN');
+  const lines = [];
+  for (const target of targets) {
+    let r;
+    try { r = await drv.probeAccountLogin(target); }
+    catch (e) { r = { ok: false, reason: e.message }; }
+    const ok = !!(r && r.ok);
+    setMeta(loginMeta(brand, target.id), ok ? 'ok' : 'out');
+    setMeta(loginMeta(brand, target.id, 'Reason'), ok ? '' : (r && r.reason ? r.reason : '没有结果'));
+    setMeta(loginMeta(brand, target.id, 'Day'), day);
+    lines.push(`${target.name}：${ok ? '✅ 已登录' : `❌ ${r && r.reason ? r.reason : '没有结果'}`}`);
+  }
+  if (lines.length) console.log(lines.join('\n'));
+  return lines;
+}
+
+async function doctor(publishPlatforms, brand = oneBrand()) {
+  const company = brand === 'sub';
+  const label = brandLabel(config, brand);
   const p = pluginInfo();
   if (!p.dir) throw new Error(`还没装麦田发布助手：运行 node src/hub.mjs login，在专用 Chrome 里从应用商店添加（${STORE_URL}）`);
   console.log(`麦田发布助手：${p.source === 'store' ? '商店版' : '本地'} ${p.version || ''}`);
-  await drv.ensure();
   const only = opt('--only') ? opt('--only').split(',').filter(id => LOGIN_PAGES[id]) : null;
-  const ids = (publishPlatforms || only || ALL()).filter(canPublish);
-  const r = await drv.checkLogin(ids);
-  const lines = ids.map(id => `${NAMES[id]}：${r[id] && r[id].ok ? '✅ 已登录，上传页正常' : `❌ ${r[id] ? r[id].reason : '没有结果'}`}`);
-  const bad = ids.filter(id => !(r[id] && r[id].ok));
-  // 状态落盘，给网页「系统 → 平台」和顶栏的灯用（不再只看 keepAlive 那一家）
-  const day = new Date().toLocaleDateString('zh-CN');
-  for (const id of ids) {
-    const ok = !!(r[id] && r[id].ok);
-    setMeta(`login:${id}`, ok ? 'ok' : 'out');
-    setMeta(`loginReason:${id}`, ok ? '' : (r[id] ? r[id].reason : '没有结果'));
-    setMeta(`loginDay:${id}`, day);
-  }
-  console.log(lines.join('\n'));
-  if (!args.includes('--quiet') && (args.includes('--notify') || bad.length)) await notify(`🩺 发布中控体检（${drv.mode === 'plugin' ? '插件方式' : '专用 Chrome'}）\n${lines.join('\n')}${bad.length ? helpTip() : ''}`);
-  return bad;
+  const allowed = company ? new Set(brandPlatformIds(config, 'sub')) : null;
+  const disabled = new Set(brandDisabled(config, brand));
+  const base = publishPlatforms || only || (company ? [...allowed] : ALL());
+  const ids = base.filter(id => canPublish(id) && !disabled.has(id) && (!allowed || allowed.has(id)));
+  if (!ids.length) throw new Error(company ? '副账号这一套没有要检查的平台' : '没有要检查的平台');
+  const run = async () => {
+    await drv.ensure();
+    const r = await drv.checkLogin(ids);
+    const lines = ids.map(id => `${NAMES[id]}：${r[id] && r[id].ok ? '✅ 已登录，上传页正常' : `❌ ${r[id] ? r[id].reason : '没有结果'}`}`);
+    const bad = ids.filter(id => !(r[id] && r[id].ok));
+    // 状态按套落盘。副账号写 login:sub:*，不覆盖主账号那一套。
+    const day = new Date().toLocaleDateString('zh-CN');
+    for (const id of ids) {
+      const ok = !!(r[id] && r[id].ok);
+      setMeta(loginMeta(brand, id), ok ? 'ok' : 'out');
+      setMeta(loginMeta(brand, id, 'Reason'), ok ? '' : (r[id] ? r[id].reason : '没有结果'));
+      setMeta(loginMeta(brand, id, 'Day'), day);
+    }
+    console.log(`${label}\n${lines.join('\n')}`);
+    if (!opt('--only') && !company) await checkExtraAccounts(brand).catch((e) => console.error('副号体检出错：' + e.message));
+    if (!args.includes('--quiet') && (args.includes('--notify') || bad.length)) await notify(`🩺 ${label}体检（${drv.mode === 'plugin' ? '插件方式' : '专用 Chrome'}）\n${lines.join('\n')}${bad.length ? helpTip() : ''}`);
+    return bad;
+  };
+  return company ? inBrand('sub', run) : run();
 }
 
 // NAS 没挂上就试着挂一次（用钥匙串里存的密码），返回是否可读
@@ -437,13 +561,50 @@ function startArticleJob(ep, pj) {
   log(ep.id, 'x', 'article-job', `启动长文脚本，日志 ${logf}`);
 }
 
+// 只占日期：不需要选题、文案、成片。同一天再跑一次只改那句话，不另开一期。
+function parseSlotSpec(argv) {
+  const dates = [], words = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--brand') { i += 1; continue; }
+    if (a.startsWith('--')) continue;
+    const m = /^(\d{4}-\d{2}-\d{2})(?:@(\d{2}:\d{2}))?$/.exec(a);
+    if (!m) { words.push(a); continue; }
+    const day = m[1], time = m[2] || '18:00', [y, mo, da] = day.split('-').map(Number);
+    const check = new Date(Date.UTC(y, mo - 1, da));
+    if (check.getUTCFullYear() !== y || check.getUTCMonth() !== mo - 1 || check.getUTCDate() !== da || !Number.isFinite(Date.parse(`${day}T${time}:00+08:00`))) throw Object.assign(new Error(`日期或时间无效：${a}`), { quiet: true });
+    dates.push({ day, time });
+  }
+  if (!dates.length) throw Object.assign(new Error('用法：node src/hub.mjs slot 2026-12-20 [2027-01-15 ...] [一句话，可以不写]'), { quiet: true });
+  return { dates, name: words.join(' ').trim() || '待定' };
+}
+function writeSlot({ day, time }, name, brand = 'sin') {
+  if (brand !== 'sin' && brand !== 'sub') throw Object.assign(new Error('brand 只能是 sin 或 sub'), { quiet: true });
+  const id = `slot-${day}`, prev = getEpisode(id);
+  if (prev && getTasks(id).some(t => !['planned', 'skipped'].includes(t.state))) throw Object.assign(new Error(`${day} 已经在发布流程里，不能改成空档`), { quiet: true });
+  const dir = path.join(config.rootPath, '计划', day);
+  const file = path.join(dir, 'publish.json');
+  const readPj = (p) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return null; } };
+  const old = readPj(file), prevPj = prev ? readPj(path.join(prev.dir, 'publish.json')) : null;
+  if ((old && old.slot !== true) || (prevPj && prevPj.slot !== true)) throw Object.assign(new Error(`${day} 已经有正式工程，不覆盖`), { quiet: true });
+  fs.mkdirSync(dir, { recursive: true });
+  const pj = { version: 1, id, name, schedule: `${day}T${time}:00+08:00`, video: null, covers: {}, platforms: {}, slot: true, brand };
+  fs.writeFileSync(file, JSON.stringify(pj, null, 2) + '\n');
+  upsertEpisode({ id, episode: null, name, dir, schedule: pj.schedule, brand });
+  db.prepare('UPDATE episodes SET brand=? WHERE id=?').run(brand, id);
+  saveSnapshot(id, pj, true);
+  log(id, '', prev ? 'slot' : 'plan', dir);
+  return { name, schedule: pj.schedule, updated: !!prev };
+}
+
 // 分发计划：登记一期但不跑，平台状态都是「计划中」。hub run 时照常开跑
 function planDir(dir) {
   const pj = loadProject(dir);
   if (getEpisode(pj.id)) return null;
   upsertEpisode({ id: pj.id, episode: pj.episode, name: pj.name, dir, schedule: pj.schedule || null }); saveSnapshot(pj.id, pj);
+  const brand = episodeBrand(null, pj);
   for (const id of Object.keys(pj.platforms).filter(canPublish)) {
-    const off = DISABLED.has(id);
+    const off = !selectablePlatforms([id], config, brand).length;
     setTask(pj.id, id, pj.platforms[id].skip || off ? 'skipped' : 'planned', pj.platforms[id].skip ? String(pj.platforms[id].skip).slice(0, 80) : off ? '已在系统里停用' : '');
   }
   log(pj.id, '', 'plan', dir); return pj.name;
@@ -518,10 +679,11 @@ async function daemon() {
             if (!sched || !eveningCheckDue(sched, Date.now(), Date.now() + 5 * MIN)) continue;
             if (getMeta(`eve:${ep.id}`)) continue;
             const planned = getTasks(ep.id).filter(t => t.state === 'planned').map(t => t.platform);
-            const targets = ALL().filter(id => planned.includes(id));
+            const brand = episodeBrand(ep);
+            const targets = selectablePlatforms(planned, config, brand).filter(id => canPublish(id));
             if (!targets.length) continue;
             setMeta(`eve:${ep.id}`, Date.now());
-            const bad = await doctor(targets).catch(() => null);
+            const bad = await doctor(targets, brand).catch(() => null);
             if (bad && !bad.length) await notify(`🌙 ${ep.name}\n定于 ${ep.schedule.replace('T', ' ').slice(0, 16)} 发布，${targets.length} 个平台登录都正常`);
             else if (bad) await notify(`🌙 ${ep.name}\n定于 ${ep.schedule.replace('T', ' ').slice(0, 16)} 发布，请提前登录这些平台：${bad.map(i => NAMES[i]).join('、')}`);
           }
@@ -531,6 +693,7 @@ async function daemon() {
   }
   async function checkDaemon() {
     if (!(await ensureNas()) && every('nasAlert', 60 * MIN)) await notify('⚠️ 麦田读不到 NAS，已尝试自动挂载但没成功');
+    // 热榜要开主账号浏览器，不放进无人值守。选题页上点「抓热榜」。
     for (const ep of episodes()) {
       if (Date.now() - Date.parse(ep.created_at) > 14 * 86400e3) continue;
       const tasks = getTasks(ep.id).filter(t => canPublish(t.platform)); if (!tasks.length) continue;
@@ -544,12 +707,12 @@ async function daemon() {
       const waiting = tasks.filter(t => t.state === 'awaiting_user');
       const unsettled = tasks.filter(t => t.state === 'scheduled' || (t.state === 'published' && !t.url && t.platform !== 'channels'));
       if (waiting.length && every(`remind:${ep.id}`, 20 * MIN)) {
-        const changed = await sync(ep, waiting.map(t => t.platform), true).catch(() => false);
+        const changed = await inBrand(episodeBrand(ep), () => sync(ep, waiting.map(t => t.platform), true)).catch(() => false);
         const still = getTasks(ep.id).filter(t => canPublish(t.platform) && t.state === 'awaiting_user');
         if (still.length && !changed) await notify(`⏰ ${ep.name}\n还在等你点发布：${still.map(t => `${NAMES[t.platform]}${t.detail && t.detail.startsWith('查重失败') ? `（${t.detail.slice(0, 80)}）` : ''}`).join('、')}${sched ? `\n定时时间 ${ep.schedule.replace('T', ' ').slice(0, 16)}` : ''}`);
       }
       if (unsettled.length && linkCheckDue(sched, Date.parse(ep.created_at), Number(getMeta(`sync:${ep.id}`)), Date.now()) && every(`sync:${ep.id}`, 30 * MIN)) {
-        await sync(ep, unsettled.map(t => t.platform), true).catch((e) => console.error('sync 出错：' + e.message));
+        await inBrand(episodeBrand(ep), () => sync(ep, unsettled.map(t => t.platform), true)).catch((e) => console.error('sync 出错：' + e.message));
         const left = getTasks(ep.id).filter(t => canPublish(t.platform) && t.state === 'scheduled');
         if (!left.length && !getMeta(`done:${ep.id}`)) { setMeta(`done:${ep.id}`, 1); await notify(`🎉 ${ep.name}\n全部平台已发布\n${table(ep.id)}`); }
       }
@@ -558,20 +721,21 @@ async function daemon() {
     for (const ep of episodes()) {
       const pub = Date.parse(ep.schedule || ep.created_at); if (!(Date.now() > pub + 30 * MIN && Date.now() < pub + 72 * 3600e3)) continue;
       if (!getTasks(ep.id).some(t => t.state === 'published') || !every(`sample:${ep.id}`, (config.sampleHours || 6) * 60 * MIN)) continue;
-      await collectMetrics(ep).catch((e) => console.error('加密采样出错：' + e.message));
+      await inBrand(episodeBrand(ep), () => collectMetrics(ep)).catch((e) => console.error('加密采样出错：' + e.message));
     }
     // 登录保活：定期打开一下后台首页（视频号的扫码登录过期快），掉线就提醒，并记下每次保持了多久
-    for (const id of config.keepAlive || []) {
-      if (DISABLED.has(id) || !canPublish(id)) continue;
-      if (!every(`keep:${id}`, (config.keepAliveMinutes || 60) * MIN)) continue;
-      const ok = await drv.withTab(LOGIN_PAGES[id], async (t) => !/login|passport|signin/i.test((await chrome.tabs.get(t)).url) && !(await drv.evaluate(t, `/扫码登录/.test(document.body.innerText) && /验证码登录|密码登录/.test(document.body.innerText)`).catch(() => false)), { wait: 12000 }).catch(() => null);
+    for (const brand of scheduledBrands(config)) for (const id of selectablePlatforms(config.keepAlive || [], config, brand)) {
+      if (!canPublish(id) || !LOGIN_PAGES[id]) continue;
+      if (!every(`keep:${brand}:${id}`, (config.keepAliveMinutes || 60) * MIN)) continue;
+      const ok = await inBrand(brand, () => drv.withTab(LOGIN_PAGES[id], async (t) => !/login|passport|signin/i.test((await chrome.tabs.get(t)).url) && !(await drv.evaluate(t, `/扫码登录/.test(document.body.innerText) && /验证码登录|密码登录/.test(document.body.innerText)`).catch(() => false)), { wait: 12000 })).catch(() => null);
       if (ok === null) continue;
-      const was = getMeta(`login:${id}`);
-      if (ok && was !== 'ok') { setMeta(`login:${id}`, 'ok'); setMeta(`loginReason:${id}`, ''); setMeta(`loginSince:${id}`, Date.now()); }
+      const mark = (kind = '') => loginMeta(brand, id, kind);
+      const was = getMeta(mark());
+      if (ok && was !== 'ok') { setMeta(mark(), 'ok'); setMeta(mark('Reason'), ''); setMeta(mark('Since'), Date.now()); }
       if (!ok && was !== 'out') {
-        const since = +getMeta(`loginSince:${id}`) || 0; setMeta(`login:${id}`, 'out');
+        const since = +getMeta(mark('Since')) || 0; setMeta(mark(), 'out');
         // 原因直接挂到平台状态上（系统页那一行动显示），不只留在「最近动态」里
-        setMeta(`loginReason:${id}`, since ? `登录过期，这次保持了 ${((Date.now() - since) / 3600e3).toFixed(1)} 小时` : '登录过期，请重新扫码');
+        setMeta(mark('Reason'), since ? `登录过期，这次保持了 ${((Date.now() - since) / 3600e3).toFixed(1)} 小时` : '登录过期，请重新扫码');
         log('', id, 'login-expired', since ? `保持了 ${((Date.now() - since) / 3600e3).toFixed(1)} 小时` : '');
         await notify(`🔑 ${NAMES[id]}登录过期了${since ? `（这次保持了 ${((Date.now() - since) / 3600e3).toFixed(1)} 小时）` : ''}\n发布前请在专用 Chrome 里重新扫码：${LOGIN_PAGES[id]}`);
       }
@@ -589,7 +753,7 @@ async function daemon() {
     const day = latestDailyDay(9);
     if ((getMeta('doctorCutoffDay') || getMeta('doctorDay')) !== day) {
       setMeta('doctorCutoffDay', day); setMeta('doctorDay', latestDailyDay(0));
-      await doctor().catch((e) => console.error('体检出错：' + e.message));
+      for (const brand of scheduledBrands(config)) await doctor(undefined, brand).catch((e) => console.error(brandLabel(config, brand) + '体检出错：' + e.message));
     }
   }
   await Promise.all([
@@ -604,7 +768,7 @@ let code = 0;
 try {
   if (cmd === 'run') await run();
   else if (cmd === 'submit') await submitOne();
-  else if (cmd === 'sync') { const ep = getEpisode(args[1]); if (!ep) throw new Error('没有这一期，先 hub status 看 id'); await sync(ep, opt('--only') ? opt('--only').split(',') : null); }
+  else if (cmd === 'sync') { const ep = getEpisode(args[1]); if (!ep) throw new Error('没有这一期，先 hub status 看 id'); await inBrand(ep.brand === 'sub' ? 'sub' : 'sin', () => sync(ep, opt('--only') ? opt('--only').split(',') : null)); }
   else if (cmd === 'doctor') await doctor();
   else if (cmd === 'board') { await drv.ensure(); const r = await boardSync(); console.log(JSON.stringify(r)); }
   else if (cmd === 'review') {   // hub review <id> [天数]：看某一期发布 N 天的复盘（加 --notify 发飞书）
@@ -612,45 +776,104 @@ try {
     const t = R.reviewText(R.review(ep, +(args[2] && !args[2].startsWith('--') ? args[2] : 1))); console.log(t); if (args.includes('--notify')) await notify(t);
   }
   else if (cmd === 'weekly') { const R = await import('./review.mjs'); const w = R.weekly(); console.log(w.text); if (args.includes('--notify')) await notify(w.text); }
-  else if (cmd === 'metrics') { if (opt('--skip')) SKIP_METRICS = opt('--skip').split(','); const id = args[1] && !args[1].startsWith('--') ? args[1] : null; const list = id ? [getEpisode(id)].filter(Boolean) : episodes().filter(e => Date.now() - Date.parse(e.created_at) < 30 * 86400e3); await metricsReport(list, { accounts: !id }); }
+  else if (cmd === 'metrics') { if (opt('--skip')) SKIP_METRICS = opt('--skip').split(','); const id = args[1] && !args[1].startsWith('--') ? args[1] : null; const list = id ? [getEpisode(id)].filter(Boolean) : episodes().filter(e => Date.now() - Date.parse(e.created_at) < 30 * 86400e3); await metricsReport(list, { accounts: !id, followers: !id }); }
+  else if (cmd === 'slot') {
+    const spec = parseSlotSpec(args.slice(1));
+    const brand = oneBrand();
+    for (const d of spec.dates) {
+      const r = writeSlot(d, spec.name, brand);
+      console.log(`${r.updated ? '已更新' : '已占上'} ${r.schedule.replace('T', ' ').slice(0, 16)}　${r.name}`);
+    }
+  }
   else if (cmd === 'plan') {   // 只登记、不上传：大屏「分发计划」里先看到这一期
     if (args[1] && !args[1].startsWith('--')) { const r = planDir(path.resolve(args[1])); console.log(r ? `已登记计划：${r}` : '这一期已经登记过了'); }
     else { const n = scanPlans(); console.log(`扫描完成，新登记 ${n.length} 期${n.length ? '：' + n.join('、') : ''}`); }
   }
   else if (cmd === 'adopt') {   // 把已经发过的一期登记进来（不上传），按标题去各平台取链接
-    const dir = path.resolve(args[1] || ''), pj = loadProject(dir), ep = { id: pj.id, episode: pj.episode, name: pj.name, dir, schedule: pj.schedule || null };
-    upsertEpisode(ep); saveSnapshot(ep.id, pj); for (const id of Object.keys(pj.platforms).filter(canPublish)) if (!getTask(ep.id, id)) setTask(ep.id, id, DISABLED.has(id) ? 'skipped' : 'pending', DISABLED.has(id) ? '已在系统里停用' : '登记的往期');
-    await sync(getEpisode(ep.id)); console.log(table(ep.id));
+    const dir = path.resolve(args[1] || ''), pj = loadProject(dir);
+    const brand = episodeBrand(getEpisode(pj.id), pj);
+    const ep = { id: pj.id, episode: pj.episode, name: pj.name, dir, schedule: pj.schedule || null, brand };
+    upsertEpisode(ep); saveSnapshot(ep.id, pj); for (const id of Object.keys(pj.platforms).filter(canPublish)) if (!getTask(ep.id, id)) setTask(ep.id, id, selectablePlatforms([id], config, brand).length ? 'pending' : 'skipped', selectablePlatforms([id], config, brand).length ? '登记的往期' : '已在系统里停用');
+    const saved = getEpisode(ep.id);
+    await inBrand(episodeBrand(saved, pj), () => sync(saved)); console.log(table(ep.id));
   }
   else if (cmd === 'login') {
     // --only bilibili,channels：只开这几家（系统页按平台登录用）；不带就全开
+    // --brand sub 或页面停在副账号时，打开副账号那套 Chrome，不碰主账号的登录
     const only = opt('--only') ? opt('--only').split(',') : null;
     const loginIds = SITE?.salesOnly && !DISABLED.has('zsz') ? [...ALL(), 'zsz'] : ALL();
     const ids = only ? loginIds.filter(id => only.includes(id)) : loginIds;
     if (!ids.length) throw new Error('没有可打开的平台（都被停用了？）');
-    const p = pluginInfo(), needStore = ids.some(canPublish) && p.source !== 'local' && !p.dir;
-    await drv.openForLogin([...(needStore ? [STORE_URL] : []), ...ids.map(i => LOGIN_PAGES[i])]);
-    if (needStore) console.log(`第一步：在专用 Chrome 里的应用商店页面点「添加至 Chrome」，装上麦田发布助手（之后 Chrome 会自动更新它）`);
-    console.log(`专用 Chrome 已打开 ${ids.length} 个平台页面，登录完运行 hub doctor 检查`);
+    if (oneBrand() === 'sub') {
+      const pages = selectablePlatforms(only ? ids : brandPlatformIds(config, 'sub'), config, 'sub').filter(id => LOGIN_PAGES[id]);
+      if (!pages.length) throw new Error('副账号专用 Chrome 没有要打开的平台');
+      const browser = brandBrowser(config, 'sub');
+      if (!browser) throw new Error('config.json 里还没有副账号专用 Chrome');
+      const shim = await import('./chrome-shim.mjs');
+      await shim.withBrowser(browser, async () => {
+        await shim.launchChrome({ foreground: true });
+        // 副账号 Chrome 只留这次要开的平台；停用的和别的平台旧标签都关掉，避免窗口里一堆后台
+        const keep = new Set(pages);
+        await drv.closePlatformTabs(Object.keys(PLATFORM_HOSTS).filter(id => !keep.has(id)));
+        for (const id of pages) await shim.chrome.tabs.create({ url: LOGIN_PAGES[id], active: true });
+      });
+      console.log(`${brandLabel(config, 'sub')}专用 Chrome 已打开（端口 ${browser.chromePort}）。请登录 ${pages.map(id => NAMES[id] || id).join('、')}，不要登在${brandLabel(config, 'sin')}那个窗口里。`);
+    } else {
+      const p = pluginInfo(), needStore = ids.some(canPublish) && p.source !== 'local' && !p.dir;
+      await drv.openForLogin([...(needStore ? [STORE_URL] : []), ...ids.map(i => LOGIN_PAGES[i])]);
+      if (needStore) console.log(`第一步：在专用 Chrome 里的应用商店页面点「添加至 Chrome」，装上麦田发布助手（之后 Chrome 会自动更新它）`);
+      console.log(`专用 Chrome 已打开 ${ids.length} 个平台页面，登录完运行 hub doctor 检查`);
+    }
   }
-  else if (cmd === 'metrics-accounts') { SKIP_METRICS = (opt('--skip') || '').split(','); await accountMetricsReport(); }
+  else if (cmd === 'metrics-accounts') {
+    SKIP_METRICS = (opt('--skip') || '').split(',');
+    const only = opt('--only') ? opt('--only').split(',').filter(Boolean) : null;
+    const failed = [];
+    for (const brand of runBrands()) {
+      try { await accountMetricsReport(brand, only); }
+      catch (e) { failed.push(e.message); }
+    }
+    if (failed.length) throw Object.assign(new Error(failed.join('；')), { quiet: true });
+  }
+  else if (cmd === 'account-doctor') {
+    await checkExtraAccounts(oneBrand(), args[1] && !args[1].startsWith('--') ? args[1] : '');
+  }
   else if (cmd === 'metrics-login') {
-    const { currentAccountTargets } = await import('./account-collect.mjs');
-    const target = currentAccountTargets().find(t => t.id === args[1] && t.platform === 'bilibili');
-    if (!target) throw Object.assign(new Error('请选择已启用的 B站账号'), { quiet: true });
+    const { targetsForBrand } = await import('./account-collect.mjs');
+    const target = targetsForBrand(oneBrand()).find(t => t.id === args[1] && (t.platform === 'bilibili' || t.platform === 'douyin'));
+    if (!target) throw Object.assign(new Error('请选择已启用的 B站或抖音账号'), { quiet: true });
     try { await drv.openTrafficLogin(target); }
     catch (e) { throw Object.assign(e, { quiet: true }); }
     console.log(`${target.name}：请在专用 Chrome 登录，随后运行 hub metrics`);
   }
-  else if (cmd === 'followers') { await drv.ensure(); console.log(JSON.stringify(await collectFollowers(opt('--only') ? opt('--only').split(',') : null, opt('--skip') ? opt('--skip').split(',') : []), null, 1)); }
+  else if (cmd === 'followers') {
+    const brand = oneBrand();
+    const picked = opt('--only') ? opt('--only').split(',').filter(Boolean) : null;
+    const scope = brand === 'sub' ? brandPlatformIds(config, brand) : null;
+    const base = picked ? (scope ? picked.filter((id) => scope.includes(id)) : picked) : scope;
+    const only = base ? selectablePlatforms(base, config, brand) : null;
+    if (opt('--skip')) SKIP_METRICS = opt('--skip').split(',');
+    console.log(JSON.stringify(await inBrand(brand, () => collectFollowers(only, SKIP_METRICS, brand)), null, 1));
+  }
   else if (cmd === 'daemon') await daemon();
   else if (cmd === 'web') { const { startWeb } = await import('./web.mjs'); startWeb(); await new Promise(() => {}); }
   else if (cmd === 'status') {
     const list = args[1] && !args[1].startsWith('--') ? [getEpisode(args[1])].filter(Boolean) : episodes().slice(0, 5);
     if (!list.length) console.log('还没有记录');
     for (const e of list) { console.log(`\n【${e.id}】${e.name}  定时 ${e.schedule || '立即'}\n${table(e.id)}`); if (args.includes('--logs')) console.log(recentLogs(e.id).map(l => `  ${l.ts.slice(11, 19)} ${l.platform} ${l.action} ${l.result}`).join('\n')); }
-  } else if (cmd === 'mark') { setTask(args[1], args[2], args[3], (args[4] && !args[4].startsWith('--') ? args[4] : '人工标记'), { url: opt('--url') || undefined }); log(args[1], args[2], 'mark', args[3]); console.log(table(args[1])); }
+  } else if (cmd === 'mark') {
+    const ep = getEpisode(args[1]);
+    const task = getTask(args[1], args[2]);
+    const requested = args[3];
+    const state = resolveManualMark(requested, { schedule: ep && ep.schedule, publishedAt: task && task.published_at });
+    const note = state !== requested
+      ? (state === 'scheduled' ? '定时还没到，标成已定时' : '定时已到，标成已发布')
+      : (args[4] && !args[4].startsWith('--') ? args[4] : '人工标记');
+    setTask(args[1], args[2], state, note, { url: opt('--url') || undefined });
+    log(args[1], args[2], 'mark', state);
+    console.log(table(args[1]));
+  }
   else if (cmd === 'notify-test') await notify('发布中控已接通 ✅');
-  else console.log('用法：hub login [--only a,b] | doctor [--only a,b] [--quiet] | run <工程目录> [--only a,b] [--force] | status [id] [--logs] | sync <id> | followers [--skip xhs] | metrics [id] [--skip xhs] | metrics-accounts [--skip a,b] | metrics-login <bilibili[@账号]> | mark <id> <平台> <状态> | submit <id> <instagram|threads|youtube|x> | daemon');
+  else console.log('用法：hub login [--only a,b] [--brand sub] | doctor [--only a,b] [--quiet] | run <工程目录> [--only a,b] [--force] | slot <日期[@时间]> [更多日期] [一句话] [--brand sin|sub] | status [id] [--logs] | sync <id> | followers [--only a,b] [--skip xhs] [--brand sub] | metrics [id] [--skip xhs] | metrics-accounts [--only 账号] [--skip a,b] | metrics-login <bilibili[@账号]> | mark <id> <平台> <状态> | submit <id> <instagram|threads|youtube|x> | daemon');
 } catch (e) { console.error('出错：' + e.message); if (!e.quiet) await notify(`❌ 发布中控出错：${e.message.slice(0, 300)}${helpTip()}`); code = 1; }
 await drv.close(); db.close(); process.exit(code);

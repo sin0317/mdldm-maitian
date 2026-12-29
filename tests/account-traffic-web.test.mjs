@@ -11,7 +11,7 @@ test('account traffic API is isolated, authenticated, and does not accept browse
   const configFile = path.join(dir,'config.json'), dbFile = path.join(dir,'test.db');
   process.env.MAITIAN_CONFIG = configFile;
   process.env.MAITIAN_DB = dbFile;
-  const cfg = { rootPath: dir, web: { port:0, key:'test-traffic-key' }, disabled:['douyin','xhs'],
+  const cfg = { rootPath: dir, web: { port:0, key:'test-traffic-key' }, disabled:['douyin','xhs','channels'],
     bilibiliAccounts:[{ id:'second', name:'副号', uid:'42' }] };
   await writeFile(configFile, JSON.stringify(cfg));
   const { db } = await import('../src/db.mjs');
@@ -76,6 +76,7 @@ test('traffic page renders useful empty/account/project states and safely escape
   `, sandbox);
   const account = render();
   assert.match(account,/采集账号流量/);
+  assert.match(account,/采流量/);
   assert.match(account,/打开登录页/);
   assert.match(account,/&lt;故障>/);
   assert.match(account,/&lt;副号>/);
@@ -83,6 +84,7 @@ test('traffic page renders useful empty/account/project states and safely escape
   assert.doesNotMatch(account,/&lt;作品>50/);
   vm.runInContext("trafficSource='account'; trafficPage=1; O.episodes=[{id:'example', views:2,inter:0, name:'a',nick:'a', tasks:[],covers:[]}] ; PL=['bilibili']",sandbox);
   assert.match(render(),/&lt;作品>50/);
+  assert.match(render(),/采粉丝/);
   assert.match(render(),/发布工程/);
   vm.runInContext("trafficSource='projects'",sandbox);
   assert.match(render(),/每期 × 平台/);

@@ -8,21 +8,21 @@ function card(id, views, text = '2026-11-16 12:00', title = id) {
   const stats = [String(views), '2', '3', '4', '5'];
   return { innerText: `${title}\n${text}`, getAttribute: key => key === 'data-impression' ? JSON.stringify({noteTarget:{value:{noteId:id}}}) : '', querySelector: key => key === '.note-card__title' ? {innerText:title} : null, querySelectorAll: key => key === '.note-card__stat' ? stats.map(innerText => ({innerText})) : [] };
 }
-function fixture(pages, { noNext = false, auth = false, unchanged = false, nestedScroll = false, loadingReads = 0, loadingText = '加载中...' } = {}) {
-  let page = 0, closes = 0;
+function fixture(pages, { noNext = false, auth = false, unchanged = false, nestedScroll = false, loadingReads = 0, loadingText = '加载中...', spinnerReads = 0 } = {}) {
+  let page = 0, closes = 0, tabOptions = null;
   const next = { disabled: false, className: 'btn-next', getAttribute: key => key === 'aria-label' ? '下一页' : null, getBoundingClientRect: () => ({width:20,height:20}), click() { if (!unchanged) page++; } };
-  const scroller = {parentElement:null,scrollHeight:1000,clientHeight:500,overflowY:'scroll',set scrollTop(value) {if(nestedScroll && page < pages.length - 1) page++;}};
+  const scroller = {parentElement:null,scrollHeight:1000,clientHeight:500,overflowY:'scroll',set scrollTop(value) {if(spinnerReads<=0 && nestedScroll && page < pages.length - 1) page++;}};
   for (const p of pages) for (const c of p.cards) c.parentElement=scroller;
-  const document = { body: {get innerText() {if(loadingReads>0)return loadingText;return auth ? '扫码登录' : pages[page].text || '';}, scrollHeight:1000}, documentElement:{scrollHeight:1000},
+  const document = { body: {get innerText() {if(loadingReads>0)return loadingText;const base=auth ? '扫码登录' : pages[page].text || '';if(spinnerReads>0){spinnerReads--;return base+'\n正在加载中...';}return base;}, scrollHeight:1000}, documentElement:{scrollHeight:1000},
     querySelectorAll(selector) { if (selector === '.note-card') {if(loadingReads>0){loadingReads--;return [];}return pages[page].cards;} if (selector === 'button,[role="button"],a') { next.disabled = page === pages.length - 1; return noNext ? [] : [next]; } return []; },
     querySelector(selector) {return selector === '.note-card' ? pages[page].cards[0] || null : null;} };
   const browser = vm.createContext({ document, location:{href:auth ? 'https://creator.xiaohongshu.com/login' : 'https://creator.xiaohongshu.com/new/note-manager'}, window:{scrollTo(){}}, getComputedStyle:e => ({display:'block',visibility:'visible',overflowY:e.overflowY || 'visible'}) });
   const ctx = vm.createContext({ URL, Date, Set, Map, console,
-    withTab:async(url,fn)=>{assert.equal(url,'https://creator.xiaohongshu.com/new/note-manager');try{return await fn(7);}finally{closes++;}},
+    withTab:async(url,fn,opts)=>{assert.equal(url,'https://creator.xiaohongshu.com/new/note-manager');tabOptions=opts;try{return await fn(7);}finally{closes++;}},
     evaluate:async(tab,expr)=>{assert.equal(tab,7);return vm.runInContext(expr,browser);}, sleep:async()=>{} });
   const source = fs.readFileSync(sourceUrl,'utf8').replace(/^import .*from '\.\/driver\.mjs';\n/m,'').replace(/^export /gm,'');
   vm.runInContext(source,ctx);
-  return {collect:()=>vm.runInContext('collectXhsVideos()',ctx),closes:()=>closes};
+  return {collect:()=>vm.runInContext('collectXhsVideos()',ctx),closes:()=>closes,options:()=>tabOptions};
 }
 
 test('XHS reads every pagination page, preserves zero views and excludes unpublished notes',async()=>{
@@ -55,6 +55,12 @@ test('XHS scrolls the note list container and uses the account total to prove co
 test('XHS waits for creator cards instead of treating a slow page as an empty account',async()=>{
   const f=fixture([{cards:[card('delayed',1)],text:'没有更多了'}],{noNext:true,loadingReads:6});
   assert.equal((await f.collect()).length,1);
+});
+
+test('XHS opens the note list in front and waits through 正在加载中 instead of abandoning a partial list',async()=>{
+  const f=fixture([{cards:[card('first',1)],text:'全部 2'},{cards:[card('first',1),card('second',2)],text:'全部 2'}],{noNext:true,nestedScroll:true,spinnerReads:4});
+  assert.deepEqual(JSON.parse(JSON.stringify((await f.collect()).map(r=>r.id))),['first','second']);
+  assert.equal(f.options().active,true);
 });
 
 test('XHS never treats a transient zero header during loading as a verified empty account',async()=>{

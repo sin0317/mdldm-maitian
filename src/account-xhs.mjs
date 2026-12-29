@@ -16,7 +16,9 @@ const readPage = `(()=>{
       time: (text.match(/\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}/) || [])[0] || '',
       stats: [...c.querySelectorAll('.note-card__stat')].map(e => e.innerText.trim()) };
   }), next: !!next, ended: !!next && (next.disabled || next.getAttribute('aria-disabled') === 'true' || /disabled/.test(String(next.className))),
-  endText: /没有更多了|暂无更多|已全部加载|已经到底|已到底/.test(text), empty: /暂无笔记|还没有发布|暂无内容|暂无数据/.test(text), total: total ? Number(total[1] ?? total[2]) : null };
+  endText: /没有更多了|暂无更多|已全部加载|已经到底|已到底/.test(text),
+  loading: /正在加载中|加载中\.\.\./.test(text),
+  empty: /暂无笔记|还没有发布|暂无内容|暂无数据/.test(text), total: total ? Number(total[1] ?? total[2]) : null };
 })()`;
 const count = value => {
   const m = String(value ?? '').replace(/,/g, '').trim().match(/^(\d+(?:\.\d+)?)\s*(万|亿|k|m|w)?$/i);
@@ -26,7 +28,7 @@ const count = value => {
 export async function collectXhsVideos() {
   return withTab('https://creator.xiaohongshu.com/new/note-manager', async tab => {
     const rows = new Map(), all = new Set();
-    let state = await evaluate(tab, readPage), stagnant = 0;
+    let state = await evaluate(tab, readPage), stagnant = 0, loadingWaits = 0;
     for (let i = 0; i < 30 && !state.error && !state.cards?.length && !state.empty; i++) {
       await sleep(1000); state = await evaluate(tab, readPage);
     }
@@ -54,6 +56,10 @@ export async function collectXhsVideos() {
         }
         if (!changed) throw new Error('小红书翻页后作品列表未变化');
       } else {
+        // 列表底部还写着「正在加载中」时，条数暂时不变是正常的，不能连着 3 次空读就整次作废。
+        if (state.loading && all.size === before) {
+          if (++loadingWaits < 15) { await sleep(1000); state = await evaluate(tab, readPage); continue; }
+        } else loadingWaits = 0;
         stagnant = all.size === before ? stagnant + 1 : 0;
         if (stagnant >= 3) throw new Error(`小红书未确认已加载全部作品（已读 ${all.size} 条，无下一页或结束标记）`);
         await evaluate(tab, `(()=>{let p=document.querySelector('.note-card')?.parentElement;while(p&&!(/auto|scroll/.test(getComputedStyle(p).overflowY)&&p.scrollHeight>p.clientHeight))p=p.parentElement;if(p)p.scrollTop=p.scrollHeight;else window.scrollTo(0,Math.max(document.body.scrollHeight,document.documentElement.scrollHeight))})()`);
@@ -61,5 +67,5 @@ export async function collectXhsVideos() {
       }
     }
     throw new Error('小红书作品超过 500 页，本次未保存，请缩小采集范围');
-  }, {wait:12000});
+  }, {wait:12000, active:true});
 }

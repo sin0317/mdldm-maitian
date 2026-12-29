@@ -2,7 +2,7 @@
 #   powershell -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/CzzzzzzJ/mdldm-maitian/main/scripts/install-windows.ps1 | iex"
 # 做的事（与 scripts/install.sh 逐步对应）：检查 git 和 Node（≥22.5，缺了用 winget 装）→
 #   把麦田和麦田发布助手克隆到 %USERPROFILE%\maitian\ → 拷双击启动器 → 接上发布 skill → 运行安装向导
-# 换目录：先设环境变量 MAITIAN_HOME，如 $env:MAITIAN_HOME = 'D:\maitian' 再运行
+# 换目录：先设环境变量 MAITIAN_HOME，如 $env:MAITIAN_HOME = "$env:USERPROFILE\maitian" 再运行
 $ErrorActionPreference = 'Stop'
 $Base = if ($env:MAITIAN_HOME) { $env:MAITIAN_HOME } else { Join-Path $HOME 'maitian' }
 $Hub  = Join-Path $Base 'mdldm-maitian'

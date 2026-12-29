@@ -1,9 +1,33 @@
 // 流量采集：只读自己创作者后台的数据，每天一次。按作品 ID 匹配（标题在平台上可能改过）。
-import { evaluate, withTab, sleep } from './driver.mjs';
+import { evaluate, withTab, withTrafficBrowser, sleep } from './driver.mjs';
 import { DOUYIN_CARD } from './account-douyin.mjs';
 import { SITE } from './site.mjs';
+import { platformAccounts } from './targets.mjs';
 
 const J = JSON.stringify;
+
+// 抖音发在小号的，任务说明里写了「账号：名字」。采集时去那个号自己的 Chrome 里找，不去主号里翻。
+export function douyinMetricTarget(task, cfg) {
+  if (!task || task.platform !== 'douyin') return null;
+  const m = String(task.detail || '').match(/账号[:：]\s*([^\s，。；;]+)/);
+  if (!m) return null;
+  let list = [];
+  try { list = platformAccounts(cfg, 'douyin'); } catch { return null; }
+  const a = list.find(x => x.id !== 'default' && x.enabled && x.name === m[1]);
+  return a ? { id: `douyin@${a.id}`, platform: 'douyin', accountId: a.id, name: `抖音 · ${a.name}`, chromePort: a.chromePort, chromeProfile: a.chromeProfile } : null;
+}
+
+// 视频号列表可能显示短标题，也可能显示正文第一句。两句都拿去对，空串不要。
+export function channelsNeedles(p) {
+  const raw = [p && p.shortTitle, p && p.title, p && p.body, p && p.desc];
+  const out = [];
+  for (const s of raw) {
+    const line = String(s || '').split('\n').map((x) => x.trim()).find(Boolean) || '';
+    const cut = line.slice(0, 30);
+    if (cut.length >= 4 && !out.includes(cut)) out.push(cut);
+  }
+  return out;
+}
 // "1.2万" "578.3 萬" "6,017" "5.3K" → 数字
 export function num(s) {
   if (s == null) return null; s = String(s).replace(/,/g, '').trim();
@@ -129,10 +153,14 @@ export const collectors = {
     // 图标没有文字标签，按页面顺序：浏览、评论、点赞、收藏、分享
     return n && n.length >= 5 && { views: num(n[0]), comments: num(n[1]), likes: num(n[2]), favorites: num(n[3]), shares: num(n[4]) };
   },
-  async douyin({ url, p }) {
+  async douyin({ url, p, target }) {
     const id = idOf(url, /video\/(\d+)/);
-    const st = await withTab('https://creator.douyin.com/creator-micro/content/manage', async (t) => { for (let i = 0; i < 15 && !(await evaluate(t, `document.querySelectorAll(${JSON.stringify(DOUYIN_CARD)}).length`).catch(() => 0)); i++) await sleep(2000); await sleep(1500); return evaluate(t, `(()=>{for(const c of document.querySelectorAll(${JSON.stringify(DOUYIN_CARD)})){const k=Object.keys(c).find(k=>k.startsWith('__reactFiber'));let f=c[k];for(let i=0;i<25&&f;i++,f=f.return){const pr=f.memoizedProps;if(!pr)continue;const v=Object.values(pr).find(v=>v&&typeof v==='object'&&v.aweme_id&&v.desc!==undefined);if(v){if((${J(id)}&&v.aweme_id===${J(id)})||v.item_title===${J(p.title)})return v.statistics||null;break;}}}return null})()`); }, { wait: 6000 });
-    return st && { views: st.play_count, likes: st.digg_count, comments: st.comment_count, favorites: st.collect_count, shares: st.share_count };
+    const read = async () => {
+      const st = await withTab('https://creator.douyin.com/creator-micro/content/manage', async (t) => { for (let i = 0; i < 15 && !(await evaluate(t, `document.querySelectorAll(${JSON.stringify(DOUYIN_CARD)}).length`).catch(() => 0)); i++) await sleep(2000); await sleep(1500); return evaluate(t, `(()=>{for(const c of document.querySelectorAll(${JSON.stringify(DOUYIN_CARD)})){const k=Object.keys(c).find(k=>k.startsWith('__reactFiber'));let f=c[k];for(let i=0;i<25&&f;i++,f=f.return){const pr=f.memoizedProps;if(!pr)continue;const v=Object.values(pr).find(v=>v&&typeof v==='object'&&v.aweme_id&&v.desc!==undefined);if(v){if((${J(id)}&&v.aweme_id===${J(id)})||v.item_title===${J(p.title)})return v.statistics||null;break;}}}return null})()`); }, { wait: 6000 });
+      return st && { views: st.play_count, likes: st.digg_count, comments: st.comment_count, favorites: st.collect_count, shares: st.share_count };
+    };
+    // 发在抖音小号上的，去小号自己的 Chrome 里找；没指定就用主号
+    return target ? withTrafficBrowser(target, read) : read();
   },
   async kuaishou({ url }) {
     const id = idOf(url, /short-video\/([\w-]+)/);
@@ -172,11 +200,11 @@ export const collectors = {
     return zhihuMetricsFromCards(cards);
   },
   async channels({ p }) {
-    // publish.json 里视频号写的是 desc（不是 body），取不到 body 时按 desc / 短标题退回，否则会抛 TypeError 一直读不到数
-    const src = String((p && (p.body || p.desc || p.shortTitle || p.title)) || '');
-    const first = src.split('\n')[0].trim().slice(0, 30);
-    if (!first) return null;   // 三个字段都空时别用空串去匹配，否则 startsWith('') 会撞上第一条作品（别人家的数）
-    const n = await withTab('https://channels.weixin.qq.com/platform/post/list', (t) => evaluate(t, `(()=>{const R=document.querySelector('wujie-app')&&document.querySelector('wujie-app').shadowRoot;if(!R)return null;const c=[...R.querySelectorAll('.post-feed-item')].find(c=>c.innerText.trim().startsWith(${J(first)}));if(!c)return null;const o={};for(const d of c.querySelectorAll('.data-item')){const k=/eyes/.test(d.innerHTML)?'views':/outlined-like/.test(d.innerHTML)?'likes':/comment/.test(d.innerHTML)?'comments':/icon-share/.test(d.innerHTML)?'shares':/thumb/.test(d.innerHTML)?'recommend':'';if(k)o[k]=d.innerText.trim()}return o})()`), { wait: 14000 });
+    // 短标题和正文第一句经常不是同一句。只拿正文去对列表，今天这种片子会对不上。
+    // 还在「将于 / 定时发布」里的卡片不算已发，避免把明天的定时稿读进来。
+    const needles = channelsNeedles(p);
+    if (!needles.length) return null;
+    const n = await withTab('https://channels.weixin.qq.com/platform/post/list', (t) => evaluate(t, `(()=>{const R=document.querySelector('wujie-app')&&document.querySelector('wujie-app').shadowRoot;if(!R)return null;const needles=${J(needles)};const bad=/定时发布|将于|审核中|审核未通过|未发布/;const c=[...R.querySelectorAll('.post-feed-item')].find(el=>{const text=el.innerText||'';if(bad.test(text))return false;return needles.some(n=>text.includes(n))});if(!c)return null;const o={};for(const d of c.querySelectorAll('.data-item')){const k=/eyes/.test(d.innerHTML)?'views':/outlined-like/.test(d.innerHTML)?'likes':/comment/.test(d.innerHTML)?'comments':/icon-share/.test(d.innerHTML)?'shares':/thumb/.test(d.innerHTML)?'recommend':'';if(k)o[k]=d.innerText.trim()}return o})()`), { wait: 14000 });
     return n && { views: num(n.views), likes: num(n.likes), comments: num(n.comments), shares: num(n.shares), extra: { 推荐: num(n.recommend) } };
   },
   async youtube({ url, p }) {
