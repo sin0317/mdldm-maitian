@@ -1,8 +1,22 @@
-# 麦田（mdldm-maitian）
+# 自媒体工作台（zimeiti-workbench）
+
+**自媒体工作台**是基于开源项目「麦田（mdldm-maitian）」衍生的工作台，**不是麦田官方仓库**。上游仓库是 [CzzzzzzJ/mdldm-maitian](https://github.com/CzzzzzzJ/mdldm-maitian)，原作者麦当，许可证为 MIT；本仓库保留上游署名与许可，仍兼容并使用上游的「麦田发布助手」Chrome 插件、发布 skill 和 `config.json` 配置格式（这些上游名称保持不变）。
 
 跑在常开电脑上的自媒体多平台发布中控：把一条剪好的成片交给 Agent 和浏览器插件，按平台写好文案、分批上传、定时发布、回填链接，再自动采回播放、互动和粉丝数据，最后在一个本地网页大屏里看发布计划和数据复盘。
 
 纯 Node.js ESM，没有第三方依赖，不需要打包或安装 npm 包。数据存在本地 SQLite，账号登录态只留在本机的专用 Chrome 里。
+
+## 本仓库（sin0317/zimeiti-workbench）相对上游的改动
+
+以下改动基于上游「麦田」扩展而来，未改动上游插件和发布 skill 的协议：
+
+- **选题页抓别人视频选题**：用主账号专用 Chrome 读取抖音热榜、B站排行榜、小红书搜索结果；热榜只展示、不自动写进待选，搜索词和「沾边」规则可通过 `config.hotlist` 配置。
+- **选题页「内容运营同步」区**：只读展示内容运营用 DataTap 爬取抖音/微信视频号热词、竞品和选题候选后写入的 `data/content-sync.json`（`GET /api/content-sync`，实时读取、不缓存、不写库，文件损坏回退空态）。
+- **两套账号/品牌切换（`sub`）**：主账号 `sin` 与副账号 `sub` 使用独立的 Chrome 端口和登录目录；配置键为 `brands.sub`，默认显示「主账号 / 副账号」，可用 `label` 改名；发布计划、粉丝和账号作品流量按品牌分开保存。
+- **多账号流量采集**：B站、抖音支持配置副号（各自独立端口和登录目录），账号作品流量与发布工程分开统计，可按账号单独采集。
+- **数据与复盘增强**：抖音小号每期自动采流量；大屏新增周报；流量页共用走势图从发布起算并默认展示三期；发布后复盘显示播放与涨粉。
+- **填写前检查**：新增可配置的红线词检查（`config.validate.redWords`，默认保留 `瑜伽/功效/蓝帽子/中老年/茶`）以及视频号短标题中文逗号检查。
+- **其他细节**：视频号定时发表/人工确认不会把未到发表时间的期误标成已发布；选题提示词支持通过 `topicPrompt` 配置；登录页/品牌切换增加通用文案与第二套浏览器隔离。
 
 ## 功能一览
 
@@ -230,7 +244,7 @@ MAITIAN_CONFIG=/tmp/mt-config.json MAITIAN_DB=/tmp/mt-hub.db node --test tests/*
 
 ## 上游与致谢
 
-本项目基于 麦当（mdldm）开源的 [mdldm-maitian](https://github.com/CzzzzzzJ/mdldm-maitian) 修改，遵循 MIT 许可；上游作者署名与仓库链接按原项目保留。
+自媒体工作台（`zimeiti-workbench`）是开源项目「麦田」（[CzzzzzzJ/mdldm-maitian](https://github.com/CzzzzzzJ/mdldm-maitian)，作者麦当）的衍生/fork 版本，不是麦田官方仓库。上游作者署名、原仓库链接和 MIT 许可按原项目保留；本仓库继续兼容上游的「麦田发布助手」Chrome 插件、发布 skill 和配置格式。
 
 ## 许可
 

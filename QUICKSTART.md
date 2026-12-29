@@ -1,17 +1,17 @@
-# 麦田 · 快速上手（Windows）
+# 自媒体工作台 · 快速上手（Windows）
 
-这份文档面向拿到压缩包、第一次在本机把麦田跑起来的同事。完整的平台规则和二次开发说明仍在 [README.md](README.md) 和 [AGENTS.md](AGENTS.md)。
+这份文档面向拿到压缩包、第一次在本机把自媒体工作台跑起来的同事。本项目基于开源项目「麦田」（mdldm-maitian）衍生，不是麦田官方仓库，仍使用上游的「麦田发布助手」插件和发布 skill。完整的平台规则和二次开发说明仍在 [README.md](README.md) 和 [AGENTS.md](AGENTS.md)。
 
 ## 1. 需要准备
 
 - **Node.js ≥ 22.5**（用到内置 `node:sqlite`）。在 PowerShell 里运行 `node --version` 确认。
-- **Google Chrome**（麦田会启动一个独立的「专用 Chrome」，登录态和日常浏览器互不影响）。
+- **Google Chrome**（工作台会启动一个独立的「专用 Chrome」，登录态和日常浏览器互不影响）。
 - 可选：**Git**（需要拉更新时）、**cloudflared**（远程访问时）。
 - 不需要 `npm install`，仓库没有第三方依赖。
 
 ## 2. 三步跑起来
 
-1. 把压缩包解压到一个目录（例如 `%USERPROFILE%\maitian\mdldm-maitian`），在该目录打开 PowerShell。
+1. 把压缩包解压到一个目录（例如 `%USERPROFILE%\maitian\zimeiti-workbench`），在该目录打开 PowerShell。
 2. 先看演示大屏（不接账号、不写配置）：
 
    ```powershell
