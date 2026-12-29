@@ -6,7 +6,7 @@
 
 - **Node.js ≥ 22.5**（用到内置 `node:sqlite`）。在 PowerShell 里运行 `node --version` 确认。
 - **Google Chrome**（工作台会启动一个独立的「专用 Chrome」，登录态和日常浏览器互不影响）。
-- 推荐搭配 **AI 助手**（Claude Code / Codex 等）：脚本、文案和发布工程由模型按发布 skill 产出，再同步到日历排期；模型越强写出来越好。自动补充选题需环境变量 `ARK_API_KEY`（豆包/火山方舟）。
+- 可配合自己常用的 **AI 助手**（Agent）：脚本、文案和发布工程由模型按发布 skill 产出，再同步到日历排期；模型越强写出来越好。用「自动补充选题」时需环境变量 `ARK_API_KEY`。
 - 可选：**Git**（需要拉更新时）、**cloudflared**（远程访问时）。
 - 不需要 `npm install`，仓库没有第三方依赖。
 
