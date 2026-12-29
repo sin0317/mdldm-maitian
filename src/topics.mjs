@@ -123,7 +123,6 @@ export function topicView(brand) {
     open: rows.filter(row => row.status !== 'dated').map(rowOut),
     dated: rows.filter(row => row.status === 'dated').map(rowOut),
     taken,
-    lastRefresh: getMeta(`topicsRefresh:${who}`) || '',
     hot: readHot(),
   };
 }

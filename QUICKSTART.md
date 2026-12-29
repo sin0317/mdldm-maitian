@@ -6,7 +6,7 @@
 
 - **Node.js ≥ 22.5**（用到内置 `node:sqlite`）。在 PowerShell 里运行 `node --version` 确认。
 - **Google Chrome**（工作台会启动一个独立的「专用 Chrome」，登录态和日常浏览器互不影响）。
-- 可配合自己常用的 **AI 助手**（Agent）：脚本、文案和发布工程由模型按发布 skill 产出，再同步到日历排期；模型越强写出来越好。用「自动补充选题」时需环境变量 `ARK_API_KEY`。
+- 可配合自己常用的 **AI 助手**（Agent）：脚本、文案和发布工程由模型按发布 skill 产出，再同步到日历排期；模型越强写出来越好。
 - 可选：**Git**（需要拉更新时）、**cloudflared**（远程访问时）。
 - 不需要 `npm install`，仓库没有第三方依赖。
 
@@ -60,7 +60,6 @@ node src/hub.mjs doctor    # 只检查登录态，不上传不填写
 ```jsonc
 {
   "hotlist": { "xhsKeyword": "搜索词", "near": ["关键词1", "关键词2"] },  // 选题页热榜搜索词与「沾边」规则
-  "topicPrompt": "你的选题提示词，可用 {{existing}} 引用已有选题",          // 或写到 brands.<品牌>.topicPrompt
   "validate": { "redWords": ["瑜伽", "功效", "蓝帽子", "中老年", "茶"] },  // 填写前红线词，可写数组或正则字符串；[] 关闭
   "brands": { "sub": { "label": "副账号", "chromePort": 9334, "chromeProfile": "~/publish-hub/chrome-profile-b", "platforms": ["bilibili", "douyin", "xhs", "channels"] } }
 }
@@ -100,7 +99,7 @@ Windows 登录自启可以单独运行 `scripts\install-windows-autostart.ps1`�
 
 - 删除了原品牌 Logo 图片（原品牌切换改为通用文字标识「主账号 / 副账号」，可用 `brands.<id>.label` 配置）。
 - 删除了原公司名称出现在界面、CLI 提示和配置注释里的地方。
-- 选题提示词改为通用默认模板，可用 `topicPrompt` / `brands.<id>.topicPrompt` 换成自己的产品资料；示例选题改为通用示例。
+- 删除了未接线的选题模型生成遗留代码与相关配置；示例选题为通用示例。
 - 热榜小红书搜索词与「沾边」关键词改为通用默认（`AI 工具` 及 `AI|人工智能|工具|效率|教程|科技`），可用 `config.hotlist` 配置。
 - 填写前红线词可配置（`config.validate.redWords`，数组或正则字符串；不配置时保留原有五个词的默认行为）。
 - 删除上游个人素材图与截图（作者头像、微信群二维码、宣传图和证据截图）；`README` 保留上游作者署名、许可证和仓库链接。
