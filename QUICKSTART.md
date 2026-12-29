@@ -11,7 +11,7 @@
 
 ## 2. 三步跑起来
 
-1. 把压缩包解压到一个目录（例如 `%USERPROFILE%\maitian\zimeiti-workbench`），在该目录打开 PowerShell。
+1. 把压缩包解压到一个目录（例如 `%USERPROFILE%\maitian\socialmedia-workbench`），在该目录打开 PowerShell。
 2. 先看演示大屏（不接账号、不写配置）：
 
    ```powershell

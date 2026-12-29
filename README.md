@@ -1,4 +1,4 @@
-# 自媒体工作台（zimeiti-workbench）
+# 自媒体工作台（socialmedia-workbench）
 
 **自媒体工作台**是基于开源项目「麦田（mdldm-maitian）」衍生的工作台，**不是麦田官方仓库**。上游仓库是 [CzzzzzzJ/mdldm-maitian](https://github.com/CzzzzzzJ/mdldm-maitian)，原作者麦当，许可证为 MIT；本仓库保留上游署名与许可，仍兼容并使用上游的「麦田发布助手」Chrome 插件、发布 skill 和 `config.json` 配置格式（这些上游名称保持不变）。
 
@@ -6,7 +6,7 @@
 
 纯 Node.js ESM，没有第三方依赖，不需要打包或安装 npm 包。数据存在本地 SQLite，账号登录态只留在本机的专用 Chrome 里。
 
-## 本仓库（sin0317/zimeiti-workbench）相对上游的改动
+## 本仓库（sin0317/socialmedia-workbench）相对上游的改动
 
 以下改动基于上游「麦田」扩展而来，未改动上游插件和发布 skill 的协议：
 
@@ -244,7 +244,7 @@ MAITIAN_CONFIG=/tmp/mt-config.json MAITIAN_DB=/tmp/mt-hub.db node --test tests/*
 
 ## 上游与致谢
 
-自媒体工作台（`zimeiti-workbench`）是开源项目「麦田」（[CzzzzzzJ/mdldm-maitian](https://github.com/CzzzzzzJ/mdldm-maitian)，作者麦当）的衍生/fork 版本，不是麦田官方仓库。上游作者署名、原仓库链接和 MIT 许可按原项目保留；本仓库继续兼容上游的「麦田发布助手」Chrome 插件、发布 skill 和配置格式。
+自媒体工作台（`socialmedia-workbench`）是开源项目「麦田」（[CzzzzzzJ/mdldm-maitian](https://github.com/CzzzzzzJ/mdldm-maitian)，作者麦当）的衍生/fork 版本，不是麦田官方仓库。上游作者署名、原仓库链接和 MIT 许可按原项目保留；本仓库继续兼容上游的「麦田发布助手」Chrome 插件、发布 skill 和配置格式。
 
 ## 许可
 
