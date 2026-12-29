@@ -240,72 +240,120 @@ function vTopics(pack, sync) {
     const ev = item.evidence
       ? (item.evidenceUrl ? `<a href="${esc(item.evidenceUrl)}" target="_blank" rel="noreferrer">${esc(item.evidence)}</a>` : esc(item.evidence))
       : '';
-    return `<li class="sync-item"><div class="sync-meta"><span>${esc(item.date)}</span><span>${esc(item.platform)}</span><span>${esc(item.keyword)}</span><span class="sync-badge ${item.status === '已用' ? 'used' : ''}">${esc(item.status)}</span></div>
+    return `<li class="sync-item${item.status === '已用' ? ' is-used' : ''}">
+      <div class="sync-meta"><span class="sync-badge${item.status === '已用' ? ' used' : ''}">${esc(item.status)}</span><span class="sync-date">${esc(item.date)}</span><span class="sync-platform">${esc(item.platform)}</span></div>
+      <div class="sync-keyword">${esc(item.keyword)}</div>
       <div class="sync-title">${esc(item.title)}</div>
       ${item.note ? `<div class="sync-note">${esc(item.note)}</div>` : ''}
       ${ev ? `<div class="sync-ev">证据：${ev}</div>` : ''}</li>`;
   };
-  const syncPanel = `<div class="panel" style="margin-top:12px" id="content-sync"><div class="ph"><h3>内容运营同步</h3><span class="note">${syncAt ? `上次同步 ${esc(syncAt)}` : '还没同步'}</span></div>
-    ${syncItems.length ? `<ul class="sync-list">${syncItems.map(syncRow).join('')}</ul>` : `<p class="lead">内容运营还没同步选题过来</p>`}</div>`;
+  const syncPending = syncItems.filter(item => item.status !== '已用');
+  const syncUsed = syncItems.filter(item => item.status === '已用');
+  const syncBody = syncItems.length
+    ? `${syncPending.length ? `<ul class="sync-list topics-sync-grid">${syncPending.map(syncRow).join('')}</ul>` : '<p class="topics-muted">待用的都排完了，新的同步过来会出现在这里。</p>'}
+      ${syncUsed.length ? `<details class="topics-used"><summary>已用 ${syncUsed.length} 条</summary><ul class="sync-list topics-sync-used">${syncUsed.map(syncRow).join('')}</ul></details>` : ''}`
+    : '<p class="topics-sync-empty">内容运营还没同步选题过来</p>';
+  const syncPanel = `<section class="panel topics-sync" id="content-sync">
+    <div class="topics-sync-head"><div class="topics-sync-id"><h3>DataTap · 选题调研</h3><span class="topics-sub">内容运营同步</span></div><span class="topics-meta">${syncAt ? `上次同步 ${esc(syncAt)}` : '还没同步'}</span></div>
+    ${syncBody}</section>`;
   const card = (item) => {
     const go = item.scheduledOn
       ? `<span class="note">已经占在 ${esc(item.scheduledOn.slice(5))}</span>`
-      : `<form class="btns topic-go" data-topic="${esc(item.id)}" style="margin-top:10px"><input class="inp" type="date" name="day" required style="width:auto"><button class="btn pri" type="submit">占到这一天</button></form>`;
-    return `<div class="panel" style="margin:0 0 12px"><div class="ph"><h3>${esc(item.title)}</h3><span class="note">${esc(item.source || '')}</span></div>
-      ${item.hook ? `<p style="margin:8px 0 0">${esc(item.hook)}</p>` : ''}
-      ${item.note ? `<p class="lead" style="margin:8px 0 0">${esc(item.note)}</p>` : ''}${go}</div>`;
+      : `<form class="btns topic-go" data-topic="${esc(item.id)}"><input class="inp" type="date" name="day" required style="width:auto" aria-label="占到哪一天"><button class="btn pri" type="submit">占到这一天</button></form>`;
+    return `<article class="topics-pool-card">
+      <div class="topics-pool-head"><h3>${esc(item.title)}</h3>${item.source ? `<span class="topics-source">${esc(item.source)}</span>` : ''}</div>
+      ${item.hook ? `<p class="topics-hook">${esc(item.hook)}</p>` : ''}
+      ${item.note ? `<p class="topics-pool-note">${esc(item.note)}</p>` : ''}
+      <div class="topics-pool-foot">${go}</div>
+    </article>`;
   };
+  const datedRow = (item) => `<li class="topics-dated-row">
+    <span class="topics-dated-day">${esc(item.scheduledOn ? String(item.scheduledOn).slice(5) : '已排')}</span>
+    <span class="topics-dated-title" title="${esc(item.title)}">${esc(item.title)}</span>
+    ${item.source ? `<span class="topics-dated-source">${esc(item.source)}</span>` : ''}
+    <span class="topics-dated-tag">已占上</span>
+  </li>`;
+  const openList = pack.open || [];
+  const datedList = pack.dated || [];
   const taken = (pack.taken || []).map(item => `${esc(String(item.day).slice(5))} ${esc(item.name)}`).join(' · ');
   const hot = pack.hot;
   const last = hot && hot.grabbedAt ? when(hot.grabbedAt) : '还没抓过';
   const hotNear = (title) => { try { return new RegExp(O.hotNear || 'AI|人工智能|工具|效率|教程|科技').test(title || ''); } catch { return /AI|人工智能|工具|效率|教程|科技/.test(title || ''); } };
-  const hotItem = (item) => {
-    const name = item.href ? `<a href="${esc(item.href)}" target="_blank" rel="noreferrer">${esc(item.title)}</a>` : esc(item.title);
-    const mark = hotNear(item.title) ? '<span class="note">沾边</span>' : '';
-    return `<li>${name}${mark}<span class="note">${esc(item.heat || '')}</span></li>`;
+  const hotItem = (item, rank, quiet = false) => {
+    const name = item.href ? `<a href="${esc(item.href)}" target="_blank" rel="noreferrer" title="${esc(item.title)}">${esc(item.title)}</a>` : `<span title="${esc(item.title)}">${esc(item.title)}</span>`;
+    const near = hotNear(item.title);
+    return `<li class="topics-hot-row${near ? ' is-near' : ''}${quiet ? ' is-quiet' : ''}"><span class="topics-rank">${String(rank + 1).padStart(2, '0')}</span><span class="topics-hot-title">${name}${near ? '<span class="topics-pill">沾边</span>' : ''}</span><span class="topics-heat">${esc(item.heat || '')}</span></li>`;
   };
-  const board = (title, note, rows) => {
-    const list = rows || [];
-    if (!list.length) return `<div class="panel" style="margin-top:12px"><div class="ph"><h3>${title}</h3><span class="note">${note}</span></div><p class="lead">这次没读到</p></div>`;
-    const near = list.filter(item => hotNear(item.title));
-    const rest = list.filter(item => !hotNear(item.title));
-    const nearBody = near.length ? `<ol class="hotlist">${near.map(hotItem).join('')}</ol>` : '<p class="lead">这榜没有沾边的</p>';
-    const restBody = rest.length ? `<details><summary class="note">其余 ${rest.length} 条</summary><ol class="hotlist">${rest.map(hotItem).join('')}</ol></details>` : '';
-    return `<div class="panel" style="margin-top:12px"><div class="ph"><h3>${title}</h3><span class="note">${note}</span></div>${nearBody}${restBody}</div>`;
+  const board = ({ key, name, note, rows, icon }) => {
+    const list = Array.isArray(rows) ? rows : [];
+    const indexed = list.map((item, i) => ({ item, rank: i }));
+    const near = indexed.filter(x => hotNear(x.item.title));
+    const rest = indexed.filter(x => !hotNear(x.item.title));
+    let body;
+    if (!list.length) body = `<div class="topics-board-empty"><b>${hot ? '这次没读到' : '还没抓过热榜'}</b><span>${hot ? '等下一次抓热榜再看看。' : '点上面的「抓热榜」，看看三家平台在热什么。'}</span></div>`;
+    else if (near.length) body = `<ol class="topics-hotlist">${near.map(x => hotItem(x.item, x.rank)).join('')}</ol>${rest.length ? `<details class="topics-rest"><summary>其余 ${rest.length} 条</summary><ol class="topics-hotlist">${rest.map(x => hotItem(x.item, x.rank)).join('')}</ol></details>` : ''}`;
+    else body = `<ol class="topics-hotlist">${rest.slice(0, 3).map(x => hotItem(x.item, x.rank, true)).join('')}</ol><details class="topics-rest topics-rest-all"><summary>展开全部 ${rest.length} 条</summary><ol class="topics-hotlist">${rest.map(x => hotItem(x.item, x.rank, true)).join('')}</ol></details>`;
+    return `<article class="panel topics-board is-${key}">
+      <div class="topics-board-head"><div class="topics-board-title">${logo(icon)}<h3>${name}</h3><span class="topics-board-badge">沾边 ${near.length} 条 / 共 ${list.length} 条</span></div><p class="topics-board-note">${note}</p></div>
+      ${body}
+    </article>`;
   };
-  const boards = hot
-    ? `${board('抖音热榜', '有外链。视频号没有外链，所以不抓视频号。', hot.douyin)}${board('B站排行榜', '主账号', hot.bilibili)}${board('小红书', `网页没有热榜，这是用主账号搜「${esc(O.hotKeyword || '示例关键词')}」`, hot.xhs)}${hot.errors && hot.errors.length ? `<p class="lead">${hot.errors.map(esc).join('；')}</p>` : ''}`
-    : '';
+  const boards = `<section class="topics-boards">
+    ${board({ key: 'douyin', name: '抖音热榜', icon: 'douyin', note: '有外链。视频号没有外链，所以不抓视频号。', rows: hot && hot.douyin })}
+    ${board({ key: 'bilibili', name: 'B站排行榜', icon: 'bilibili', note: '主账号', rows: hot && hot.bilibili })}
+    ${board({ key: 'xhs', name: '小红书搜索', icon: 'xhs', note: `网页没有热榜，这是用主账号搜「${esc(O.hotKeyword || '示例关键词')}」`, rows: hot && hot.xhs })}
+  </section>${hot && hot.errors && hot.errors.length ? `<p class="topics-hot-errors">${hot.errors.map(esc).join('；')}</p>` : ''}`;
   const recent = (O.episodes || [])
     .filter(e => (e.tasks || []).some(t => t.state === 'published'))
     .map(e => ({ e, at: Date.parse(e.publishAt || e.schedule || e.createdAt) || 0 }))
     .sort((a, b) => b.at - a.at)
     .slice(0, 5);
   const recentBody = recent.length
-    ? `<ol class="hotlist">${recent.map(({ e }) => `<li><a href="#/ep/${encodeURIComponent(e.id)}">${esc(when(e.publishAt || e.schedule || e.createdAt).split(' ')[0])} ${esc(e.name)}</a><span class="note">${e.views > 0 ? fmt(e.views) + ' 播放' : '还没采到'}</span></li>`).join('')}</ol>`
-    : `<p class="lead">还没有发出去的</p>`;
-  const played = `<div class="panel" style="margin-top:12px"><div class="ph"><h3>最近发出去的</h3><span class="note">先看播放，再定下一条</span></div>${recentBody}</div>`;
-  return `<div class="h1">选题</div>
-    <p class="lead">先留一句能拍的。这里不写脚本。你点某一天，只改日历上的标题。这一天要是已经有别的标题，不会盖掉。</p>
-    ${played}
-    <div class="btns" style="margin:12px 0 8px;align-items:center"><button class="btn pri" type="button" id="topic-refresh">抓热榜</button><span class="note" style="margin-left:10px">用主账号抓抖音热榜、B站排行榜、小红书搜索。只显示，不进待选。上次：${esc(last)}</span></div>
+    ? `<ol class="topics-recent-list">${recent.map(({ e }) => `<li><a href="#/ep/${encodeURIComponent(e.id)}"><span class="topics-recent-date">${esc(when(e.publishAt || e.schedule || e.createdAt).split(' ')[0])}</span><span class="topics-recent-title" title="${esc(e.name)}">${esc(e.name)}</span><span class="topics-recent-views">${e.views > 0 ? fmt(e.views) + ' 播放' : '还没采到'}</span></a></li>`).join('')}</ol>`
+    : '<p class="topics-muted">还没有发出去的</p>';
+  const recentPanel = `<section class="panel topics-recent"><div class="topics-recent-head"><h3>最近发出去的</h3><span class="note">先看播放，再定下一条</span></div>${recentBody}</section>`;
+  const hero = `<section class="panel topics-hero">
+    <div class="topics-hero-main">
+      <div class="topics-kicker"><span>选题雷达</span><span class="topics-hero-marks">${logo('douyin')}${logo('bilibili')}${logo('xhs')}</span></div>
+      <h1 class="topics-hero-title">选题</h1>
+      <p class="topics-hero-lead">抖音热榜、B站排行榜、小红书搜索的同行热榜，加上内容运营用 DataTap 同步的选题，都收在这里，挑一条占到日历上。</p>
+      <div class="topics-hero-actions"><button class="btn pri topics-refresh" type="button" id="topic-refresh">抓热榜</button><span class="note">用主账号抓取，只显示，不进待选。</span></div>
+    </div>
+    <div class="topics-hero-side">
+      <div class="topics-chips">
+        <div class="topics-chip"><small>待选</small><b>${openList.length}<em>条</em></b></div>
+        <div class="topics-chip"><small>已排期</small><b>${datedList.length}<em>条</em></b></div>
+        <div class="topics-chip topics-chip-time"><small>上次抓热榜</small><b>${esc(last)}</b></div>
+        <div class="topics-chip topics-chip-time"><small>上次同步</small><b>${esc(syncAt || '还没同步')}</b></div>
+      </div>
+      <p class="topics-hero-foot">先留一句能拍的，这里不写脚本。点某一天只改日历上的标题，已有标题不会被盖掉。</p>
+    </div>
+  </section>`;
+  return `<div class="topics-page">
+    ${hero}
+    <div class="sec topics-sec"><h2>同行热榜</h2><span class="note">只显示，不进待选</span></div>
     ${boards}
     ${syncPanel}
-    ${taken ? `<p class="lead">日历上已经有：${taken}</p>` : ''}
-    ${(pack.open || []).map(card).join('') || '<div class="panel"><div class="empty" style="height:80px">还没有待选的</div></div>'}
-    ${(pack.dated || []).length ? `<p class="lead" style="margin-top:18px">已经占上的</p>${pack.dated.map(card).join('')}` : ''}
-    <form id="topic-add" class="panel">
-      <div class="ph"><h3>自己加一条</h3><span class="note">对标视频的标题也可以贴在这里</span></div>
-      <label class="lab" for="topic-title">观众会搜的那句</label>
-      <input class="inp" id="topic-title" name="title" required maxlength="40" placeholder="这个产品适合哪类人">
-      <label class="lab" for="topic-hook">开口第一句</label>
-      <input class="inp" id="topic-hook" name="hook" maxlength="80" placeholder="先说结论，适合这样的人">
-      <label class="lab" for="topic-source">从哪来的</label>
-      <input class="inp" id="topic-source" name="source" maxlength="80" placeholder="产品说明或一条对标的标题">
-      <label class="lab" for="topic-note">不能说错的地方</label>
-      <textarea class="inp" id="topic-note" name="note" maxlength="400" style="min-height:64px"></textarea>
-      <div class="btns" style="margin-top:12px"><button class="btn pri" type="submit">放进待选</button></div>
-    </form>`;
+    ${recentPanel}
+    ${taken ? `<p class="topics-cal-hint">日历上已经有：${taken}</p>` : ''}
+    <div class="sec topics-sec"><h2>待选选题池</h2><span class="note">${openList.length} 条待选${datedList.length ? ` · ${datedList.length} 条已排期` : ''}</span></div>
+    ${openList.length ? `<div class="topics-pool-grid">${openList.map(card).join('')}</div>` : '<div class="panel topics-empty"><div class="empty" style="height:80px">还没有待选的</div></div>'}
+    ${datedList.length ? `<div class="sec topics-sec"><h2>已经占上的</h2><span class="note">${datedList.length} 条</span></div><ul class="topics-dated-list">${datedList.map(datedRow).join('')}</ul>` : ''}
+    <details class="panel topics-add">
+      <summary><b>自己加一条</b><span>对标视频的标题也可以贴在这里</span></summary>
+      <form id="topic-add">
+        <label class="lab" for="topic-title">观众会搜的那句</label>
+        <input class="inp" id="topic-title" name="title" required maxlength="40" placeholder="这个产品适合哪类人">
+        <label class="lab" for="topic-hook">开口第一句</label>
+        <input class="inp" id="topic-hook" name="hook" maxlength="80" placeholder="先说结论，适合这样的人">
+        <label class="lab" for="topic-source">从哪来的</label>
+        <input class="inp" id="topic-source" name="source" maxlength="80" placeholder="产品说明或一条对标的标题">
+        <label class="lab" for="topic-note">不能说错的地方</label>
+        <textarea class="inp" id="topic-note" name="note" maxlength="400" style="min-height:64px"></textarea>
+        <div class="btns" style="margin-top:12px"><button class="btn pri" type="submit">放进待选</button></div>
+      </form>
+    </details>
+  </div>`;
 }
 
 function vCalendar() {
