@@ -6,7 +6,7 @@
 
 也可以把下面这段整段复制给你自己的 AI 助手（Agent），让它按仓库文档完成安装：
 
-> 请帮我安装并配置「自媒体工作台」：先阅读 https://github.com/sin0317/socialmedia-workbench 里的 README.md、QUICKSTART.md 和 agent-install.md，按其中的步骤执行。先检查本机 Node.js ≥ 22.5（需要内置 `node:sqlite`）和 Google Chrome；然后从 https://github.com/sin0317/socialmedia-workbench 克隆仓库（不要克隆上游 CzzzzzzJ 仓库，也不要用上游安装脚本）；不需要运行 `npm install`；运行 `node src/init.mjs` 生成配置（需要我本人操作的步骤请明确列出来交给我）；在专用 Chrome 里安装「麦田发布助手」Chrome 插件并启动 `node src/hub.mjs daemon`；最后告诉我本地访问地址、还需要我填写或确认的配置项。注意不要提交或外传 `config.json`、`data/`、登录态、Cookie 和任何密钥；不要推荐具体模型品牌。
+> 请帮我安装并配置「自媒体工作台」：先阅读 https://github.com/sin0317/socialmedia-workbench 里的 README.md、QUICKSTART.md 和 agent-install.md，按其中的步骤执行。先检查本机 Node.js ≥ 22.5（需要内置 `node:sqlite`）和 Google Chrome；然后从 https://github.com/sin0317/socialmedia-workbench 克隆仓库（不要克隆上游 CzzzzzzJ 仓库，也不要用上游安装脚本）；不需要运行 `npm install`；运行 `node src/init.mjs` 生成配置（需要我本人操作的步骤请明确列出来交给我）；在专用 Chrome 里安装「麦田发布助手」Chrome 插件并启动 `node src/hub.mjs daemon`；最后告诉我本地访问地址、还需要我填写或确认的配置项。注意不要提交或外传 `config.json`、`data/`、登录态、Cookie 和任何密钥。
 
 ## 1. 需要准备
 
