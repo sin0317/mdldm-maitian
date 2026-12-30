@@ -203,8 +203,13 @@ const readJson = (req, limit = 20000) => new Promise((res, rej) => { let b = '';
 function requestBrand(req, url) {
   const fromQuery = url.searchParams.get('brand');
   const fromCookie = ((req.headers.cookie || '').match(/(?:^|;\s*)mt_brand=([^;]+)/) || [])[1];
-  return (fromQuery || fromCookie) === 'sub' ? 'sub' : 'sin';
+  const picked = fromQuery || fromCookie;
+  const brand = picked === 'sub' ? 'sub' : 'sin';
+  // 记住网页当前停在哪一套：守护进程按这个品牌做定时采集和体检，不碰另一套的浏览器。
+  if ((picked === 'sin' || picked === 'sub') && getMeta('uiBrand') !== brand) setMeta('uiBrand', brand);
+  return brand;
 }
+const touchUi = () => setMeta('uiActiveAt', String(Date.now()));
 const snapConfig = () => JSON.parse(JSON.stringify(config));
 const rollbackConfig = (backup) => { for (const k of Object.keys(config)) delete config[k]; Object.assign(config, backup); };
 
@@ -286,6 +291,7 @@ async function handle(req, res) {
     if (req.headers['sec-fetch-site'] === 'cross-site' || (origin && origin !== `${protocol}://${req.headers.host}`)) return send(res, 403, { error: '不接受其他网站发起的操作' });
     if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) return send(res, 415, { error: '请发送 JSON' });
     const picked = (await readJson(req)).brand === 'sub' ? 'sub' : 'sin';
+    setMeta('uiBrand', picked); touchUi();
     return send(res, 200, { brand: picked }, undefined, { 'set-cookie': `mt_brand=${picked}; Path=/; Max-Age=31536000; SameSite=Lax` });
   }
   if (u.pathname === '/api/overview') {
@@ -384,6 +390,7 @@ async function handle(req, res) {
     actions.push(rec);
     while (actions.length > 32 && actions[0].done) actions.shift();
     const brand = requestBrand(req, u);
+    touchUi();
     const args = login ? ['metrics-login', target.id] : ['metrics-accounts', ...(picked ? ['--only', picked.id] : [])];
     const child = spawn(process.execPath, [path.join(DIR, 'hub.mjs'), ...args, '--brand', brand], { cwd: ROOT, env: { ...process.env, HUB_NO_WEB: '1', HUB_BRAND: brand } });
     const output = data => { rec.tail = (rec.tail + data).slice(-600); };
@@ -433,6 +440,7 @@ async function handle(req, res) {
       let a; try { a = JSON.parse(body); } catch { return send(res, 400, { error: '请求格式不对' }); }
       const id = a.platform, on = a.on !== false;
       const brand = requestBrand(req, u);
+      touchUi();
       if (typeof a.accountId === 'string' && a.accountId && a.accountId !== 'default') {
         if (brand === 'sub' || (id !== 'douyin' && id !== 'bilibili') || !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(a.accountId)) return send(res, 400, { error: '没有这个账号' });
         const view = id === 'douyin' ? douyinAccountView() : bilibiliAccountView();
@@ -487,6 +495,7 @@ async function handle(req, res) {
       let a; try { a = JSON.parse(body); } catch { return send(res, 400, { error: '请求格式不对' }); }
       if (!a || typeof a.type !== 'string') return send(res, 400, { error: '不支持的操作' });
       const brand = requestBrand(req, u);
+      touchUi();
       const platformId = typeof a.platform === 'string' ? a.platform.split('@')[0] : '';
       if (['login', 'doctor', 'followers', 'account-doctor'].includes(a.type) && platformId && brandDisabled(config, brand).includes(platformId)) return send(res, 400, { error: '这个平台已停用' });
       if (a.type === 'followers' && a.platform) {

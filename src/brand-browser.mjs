@@ -36,6 +36,11 @@ export function scheduledBrands(cfg, explicit) {
   return brandBrowser(cfg, 'sub') ? ['sin', 'sub'] : ['sin'];
 }
 
+// 守护进程按网页当前选中的品牌跑定时采集/体检；网页没选过品牌（没有记录）才两套都跑。
+export function daemonBrands(cfg, activeBrand) {
+  return scheduledBrands(cfg, activeBrand === 'sin' || activeBrand === 'sub' ? activeBrand : undefined);
+}
+
 // 主账号沿用原来的 login:bilibili。副账号写成 login:sub:bilibili，避免两套互相覆盖。
 export function loginMeta(brand, id, kind = '') {
   const scope = brand === 'sub' ? 'sub:' : '';

@@ -28,7 +28,7 @@ import { validateProject } from './validate.mjs';
 import { STORE_URL, pluginInfo } from './plugin.mjs';
 import { xExisting, xSubmit, ytRows, ytSubmit, zszCourses, douyinTopics, igExisting, igSubmit, threadsExisting, threadsSubmit } from './checks.mjs';
 import { holdPublishLock } from './publish-lock.mjs';
-import { PLATFORM_HOSTS, brandBrowser, brandDisabled, brandLabel, brandPlatformIds, loginMeta, scheduledBrands, selectablePlatforms } from './brand-browser.mjs';
+import { PLATFORM_HOSTS, brandBrowser, brandDisabled, brandLabel, brandPlatformIds, daemonBrands, loginMeta, scheduledBrands, selectablePlatforms } from './brand-browser.mjs';
 import { channelsScheduleButtonExpr, channelsScheduleDecision, channelsScheduleExpected, channelsScheduleReadExpr, parseChannelsTime, taskDueForMetrics } from './account-channels.mjs';
 import { resolveManualMark } from './confirm-mark.mjs';
 // 出错时附一次交流群和教程入口；每天最多一次，不刷屏（config.learnLinks = false 关掉）
@@ -413,6 +413,16 @@ function runBrands() {
   if (picked) return [picked];
   return scheduledBrands(config);
 }
+// 网页当前选中的品牌；守护进程只在当前这一套上跑定时采集/体检，避免公司模式下把主账号那套平台窗口拉起来。
+function uiBrand() {
+  const v = getMeta('uiBrand');
+  return v === 'sin' || v === 'sub' ? v : '';
+}
+const UI_IDLE_MS = 5 * 60000;
+// 刚在网页上点过操作（登录、采流量、采粉丝等）的几分钟内，守护进程先不抢浏览器。
+function uiBusy() {
+  return Date.now() - (+getMeta('uiActiveAt') || 0) < UI_IDLE_MS;
+}
 // 一期属于哪一套：工程或库里写了副账号就用副账号；页面按钮会带 --brand / HUB_BRAND。
 function episodeBrand(ep, pj) {
   if (ep?.brand === 'sub' || pj?.brand === 'sub') return 'sub';
@@ -443,8 +453,7 @@ async function followersFor(brand) {
   const only = brand === 'sub' ? selectablePlatforms(brandPlatformIds(config, brand), config, brand) : null;
   return inBrand(brand, () => collectFollowers(only, SKIP_METRICS, brand));
 }
-async function metricsReport(list, { accounts = true, followers = true } = {}) {
-  const brands = runBrands();
+async function metricsReport(list, { accounts = true, followers = true, brands = runBrands() } = {}) {
   // 账号作品的每日采集需单独启用；失败不能阻断旧工程日报。两套排队，不并行。
   if (accounts && config.accountTrafficAuto === true) {
     for (const brand of brands) {
@@ -669,32 +678,39 @@ async function daemon() {
   async function watchEveningPreflight() {
     for (;;) {
       try {
+        if (uiBusy()) { await drv.sleep(5 * MIN); continue; }
         if (every('scanPlans', 30 * MIN)) {
           const n = scanPlans();
           if (n.length) await notify(`🗓 分发计划新增 ${n.length} 期\n${n.join('\n')}`);
         }
-          // 发布前一晚 20 点后：第二天要发、还没开跑的期，先查一遍登录，掉线的今晚就扫码
-          for (const ep of episodes()) {
-            const sched = ep.schedule ? Date.parse(ep.schedule) : 0;
-            if (!sched || !eveningCheckDue(sched, Date.now(), Date.now() + 5 * MIN)) continue;
-            if (getMeta(`eve:${ep.id}`)) continue;
-            const planned = getTasks(ep.id).filter(t => t.state === 'planned').map(t => t.platform);
-            const brand = episodeBrand(ep);
-            const targets = selectablePlatforms(planned, config, brand).filter(id => canPublish(id));
-            if (!targets.length) continue;
-            setMeta(`eve:${ep.id}`, Date.now());
-            const bad = await doctor(targets, brand).catch(() => null);
-            if (bad && !bad.length) await notify(`🌙 ${ep.name}\n定于 ${ep.schedule.replace('T', ' ').slice(0, 16)} 发布，${targets.length} 个平台登录都正常`);
-            else if (bad) await notify(`🌙 ${ep.name}\n定于 ${ep.schedule.replace('T', ' ').slice(0, 16)} 发布，请提前登录这些平台：${bad.map(i => NAMES[i]).join('、')}`);
-          }
+        const brands = daemonBrands(config, uiBrand());
+        // 发布前一晚 20 点后：第二天要发、还没开跑的期，先查一遍登录，掉线的今晚就扫码
+        for (const ep of episodes()) {
+          if (!brands.includes(episodeBrand(ep))) continue;
+          if (uiBusy()) break;
+          const sched = ep.schedule ? Date.parse(ep.schedule) : 0;
+          if (!sched || !eveningCheckDue(sched, Date.now(), Date.now() + 5 * MIN)) continue;
+          if (getMeta(`eve:${ep.id}`)) continue;
+          const planned = getTasks(ep.id).filter(t => t.state === 'planned').map(t => t.platform);
+          const brand = episodeBrand(ep);
+          const targets = selectablePlatforms(planned, config, brand).filter(id => canPublish(id));
+          if (!targets.length) continue;
+          setMeta(`eve:${ep.id}`, Date.now());
+          const bad = await doctor(targets, brand).catch(() => null);
+          if (bad && !bad.length) await notify(`🌙 ${ep.name}\n定于 ${ep.schedule.replace('T', ' ').slice(0, 16)} 发布，${targets.length} 个平台登录都正常`);
+          else if (bad) await notify(`🌙 ${ep.name}\n定于 ${ep.schedule.replace('T', ' ').slice(0, 16)} 发布，请提前登录这些平台：${bad.map(i => NAMES[i]).join('、')}`);
+        }
       } catch (e) { console.error('发布前检查出错：' + e.message); }
       await drv.sleep(5 * MIN);
     }
   }
   async function checkDaemon() {
     if (!(await ensureNas()) && every('nasAlert', 60 * MIN)) await notify('⚠️ 麦田读不到 NAS，已尝试自动挂载但没成功');
+    if (uiBusy()) return;
+    const brands = daemonBrands(config, uiBrand());
     // 热榜要开主账号浏览器，不放进无人值守。选题页上点「抓热榜」。
     for (const ep of episodes()) {
+      if (!brands.includes(episodeBrand(ep))) continue;
       if (Date.now() - Date.parse(ep.created_at) > 14 * 86400e3) continue;
       const tasks = getTasks(ep.id).filter(t => canPublish(t.platform)); if (!tasks.length) continue;
       const sched = ep.schedule ? Date.parse(ep.schedule) : 0;
@@ -706,25 +722,30 @@ async function daemon() {
       }
       const waiting = tasks.filter(t => t.state === 'awaiting_user');
       const unsettled = tasks.filter(t => t.state === 'scheduled' || (t.state === 'published' && !t.url && t.platform !== 'channels'));
-      if (waiting.length && every(`remind:${ep.id}`, 20 * MIN)) {
+      if (waiting.length && !uiBusy() && every(`remind:${ep.id}`, 20 * MIN)) {
         const changed = await inBrand(episodeBrand(ep), () => sync(ep, waiting.map(t => t.platform), true)).catch(() => false);
         const still = getTasks(ep.id).filter(t => canPublish(t.platform) && t.state === 'awaiting_user');
         if (still.length && !changed) await notify(`⏰ ${ep.name}\n还在等你点发布：${still.map(t => `${NAMES[t.platform]}${t.detail && t.detail.startsWith('查重失败') ? `（${t.detail.slice(0, 80)}）` : ''}`).join('、')}${sched ? `\n定时时间 ${ep.schedule.replace('T', ' ').slice(0, 16)}` : ''}`);
       }
-      if (unsettled.length && linkCheckDue(sched, Date.parse(ep.created_at), Number(getMeta(`sync:${ep.id}`)), Date.now()) && every(`sync:${ep.id}`, 30 * MIN)) {
+      if (unsettled.length && !uiBusy() && linkCheckDue(sched, Date.parse(ep.created_at), Number(getMeta(`sync:${ep.id}`)), Date.now()) && every(`sync:${ep.id}`, 30 * MIN)) {
         await inBrand(episodeBrand(ep), () => sync(ep, unsettled.map(t => t.platform), true)).catch((e) => console.error('sync 出错：' + e.message));
         const left = getTasks(ep.id).filter(t => canPublish(t.platform) && t.state === 'scheduled');
         if (!left.length && !getMeta(`done:${ep.id}`)) { setMeta(`done:${ep.id}`, 1); await notify(`🎉 ${ep.name}\n全部平台已发布\n${table(ep.id)}`); }
       }
     }
+    if (uiBusy()) return;
     // 新发的一期头三天加密采样（每 6 小时一次），之后回到每天一次
     for (const ep of episodes()) {
+      if (!brands.includes(episodeBrand(ep))) continue;
+      if (uiBusy()) return;
       const pub = Date.parse(ep.schedule || ep.created_at); if (!(Date.now() > pub + 30 * MIN && Date.now() < pub + 72 * 3600e3)) continue;
       if (!getTasks(ep.id).some(t => t.state === 'published') || !every(`sample:${ep.id}`, (config.sampleHours || 6) * 60 * MIN)) continue;
       await inBrand(episodeBrand(ep), () => collectMetrics(ep)).catch((e) => console.error('加密采样出错：' + e.message));
     }
+    if (uiBusy()) return;
     // 登录保活：定期打开一下后台首页（视频号的扫码登录过期快），掉线就提醒，并记下每次保持了多久
-    for (const brand of scheduledBrands(config)) for (const id of selectablePlatforms(config.keepAlive || [], config, brand)) {
+    for (const brand of brands) for (const id of selectablePlatforms(config.keepAlive || [], config, brand)) {
+      if (uiBusy()) return;
       if (!canPublish(id) || !LOGIN_PAGES[id]) continue;
       if (!every(`keep:${brand}:${id}`, (config.keepAliveMinutes || 60) * MIN)) continue;
       const ok = await inBrand(brand, () => drv.withTab(LOGIN_PAGES[id], async (t) => !/login|passport|signin/i.test((await chrome.tabs.get(t)).url) && !(await drv.evaluate(t, `/扫码登录/.test(document.body.innerText) && /验证码登录|密码登录/.test(document.body.innerText)`).catch(() => false)), { wait: 12000 })).catch(() => null);
@@ -740,20 +761,22 @@ async function daemon() {
         await notify(`🔑 ${NAMES[id]}登录过期了${since ? `（这次保持了 ${((Date.now() - since) / 3600e3).toFixed(1)} 小时）` : ''}\n发布前请在专用 Chrome 里重新扫码：${LOGIN_PAGES[id]}`);
       }
     }
+    if (uiBusy()) return;
     // 每天上午 10 点后采一次流量（最近 30 天的期数）
     const metricsDay = latestDailyDay(10);
     if ((getMeta('metricsCutoffDay') || getMeta('metricsDay')) !== metricsDay) {
       setMeta('metricsCutoffDay', metricsDay); setMeta('metricsDay', latestDailyDay(0));
-      await metricsReport(episodes().filter(e => Date.now() - Date.parse(e.created_at) < 30 * 86400e3)).catch((e) => console.error('流量采集出错：' + e.message));
+      await metricsReport(episodes().filter(e => Date.now() - Date.parse(e.created_at) < 30 * 86400e3), { brands }).catch((e) => console.error('流量采集出错：' + e.message));
       // 采完流量：到第 1/3/7 天的期出复盘卡片，周一出周报（每条只发一次）
       try { const R = await import('./review.mjs'); for (const t of R.due((k) => { if (getMeta(k)) return false; setMeta(k, Date.now()); return true; })) await notify(t); }
       catch (e) { console.error('复盘出错：' + e.message); }
     }
+    if (uiBusy()) return;
     // 每天上午体检一次，有平台掉线才通知
     const day = latestDailyDay(9);
     if ((getMeta('doctorCutoffDay') || getMeta('doctorDay')) !== day) {
       setMeta('doctorCutoffDay', day); setMeta('doctorDay', latestDailyDay(0));
-      for (const brand of scheduledBrands(config)) await doctor(undefined, brand).catch((e) => console.error(brandLabel(config, brand) + '体检出错：' + e.message));
+      for (const brand of brands) await doctor(undefined, brand).catch((e) => console.error(brandLabel(config, brand) + '体检出错：' + e.message));
     }
   }
   await Promise.all([

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { applyBrandBrowser, brandBrowser, brandDisabled, brandPlatformIds, loginMeta, matchesBrandBrowser, refuseDisabledCompanyPage, scheduledBrands, selectablePlatforms, setBrandDisabled } from '../src/brand-browser.mjs';
+import { applyBrandBrowser, brandBrowser, brandDisabled, brandPlatformIds, daemonBrands, loginMeta, matchesBrandBrowser, refuseDisabledCompanyPage, scheduledBrands, selectablePlatforms, setBrandDisabled } from '../src/brand-browser.mjs';
 import { closePlatformTabs, pageHitsPlatform } from '../src/driver.mjs';
 
 const personal = path.resolve('/tmp/maitian-personal');
@@ -73,6 +73,26 @@ test('副账号登录和采集只留下没停用的平台', () => {
   assert.match(refuseDisabledCompanyPage(companyOff, 9334, company, 'https://creator.douyin.com/creator-micro/content/upload'), /已停用douyin/);
   assert.equal(refuseDisabledCompanyPage(companyOff, 9334, company, 'https://channels.weixin.qq.com/platform/post/list'), '');
   assert.equal(refuseDisabledCompanyPage(companyOff, 9333, personal, 'https://creator.xiaohongshu.com/statistics/fans-data'), '');
+});
+
+test('公司模式只启用视频号时，守护进程按当前品牌只选视频号，不会带上主账号的停用平台', () => {
+  const companyOff = {
+    ...cfg,
+    brands: { sub: { ...cfg.brands.sub, platforms: ['bilibili', 'douyin', 'xhs', 'channels'], disabled: ['bilibili', 'douyin', 'xhs'] } },
+  };
+  assert.deepEqual(daemonBrands(companyOff, 'sub'), ['sub']);
+  assert.deepEqual(daemonBrands(companyOff, 'sin'), ['sin']);
+  assert.deepEqual(daemonBrands(companyOff, ''), ['sin', 'sub']);
+  assert.deepEqual(daemonBrands(companyOff, 'unknown'), ['sin', 'sub']);
+  const targets = [
+    { id: 'bilibili', platform: 'bilibili', accountId: 'default', chromePort: 9333, chromeProfile: personal },
+    { id: 'douyin', platform: 'douyin', accountId: 'default', chromePort: 9333, chromeProfile: personal },
+    { id: 'xhs', platform: 'xhs', chromePort: 9333, chromeProfile: personal },
+    { id: 'channels', platform: 'channels', chromePort: 9333, chromeProfile: personal },
+  ];
+  const brand = daemonBrands(companyOff, 'sub')[0];
+  assert.deepEqual(selectablePlatforms(brandPlatformIds(companyOff, brand), companyOff, brand), ['channels']);
+  assert.deepEqual(applyBrandBrowser(targets, companyOff, brand).map((t) => t.id), ['channels']);
 });
 
 test('closePlatformTabs 能按平台域名关旧标签，不会因平台表缺失抛错', async () => {
